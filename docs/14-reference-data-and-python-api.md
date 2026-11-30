@@ -40,7 +40,7 @@ variable change it. The directories are created on first use.
 | `records/<dream-id>/store-before/` | | Copy of the store before an in-place dream, made only when git is missing or the store has no commit (and by in-place dreams before `pre-dream/` tags). Not part of the git history. Removed by `prune_records`. |
 | `records/<dream-id>/report.json` | | `{"report": …, "usage": …}` at the end of the run. |
 | `records/<dream-id>.log` | | Output of a dream started with `--detach`; for a chain, the log of the whole chain under the first dream's id. |
-| `git/<slug>.git` | `git/` is `0700` | The store's git repository; its work tree is `memory/<slug>/`. Tags: `dream/<dream-id>` on the result of a completed dream, `pre-dream/<dream-id>` on the state an in-place dream started from. During a rebuild `<slug>.git.rebuild` and `<slug>.git.old` exist briefly. |
+| `git/<slug>.git` | `git/` is `0700` | The store's git repository; its work tree is `memory/<slug>/`. Tags: `dream/<dream-id>` on the result of a completed dream, `pre-dream/<dream-id>` on the state an in-place dream started from. A shared store has the remote `origin` and, after a pull, `refs/remotes/origin/main`. During a rebuild `<slug>.git.rebuild` and `<slug>.git.old` exist briefly. |
 | `locks/<memstore-id>.lock` | | File locked with `flock` while a store is written. |
 | `nightly-<slug>.json` | | `{"last_run": "<ISO time>"}` of the last fully completed `dms nightly`. |
 
@@ -92,7 +92,7 @@ Columns marked JSON hold JSON text; the Python API returns them decoded.
 | `name` | text, not null | |
 | `slug` | text, not null, unique | Directory name under `memory/`; stays when the name changes. |
 | `description` | text, default `''` | |
-| `metadata` | text, default `'{}'` | JSON; a clone carries `cloned_from`. |
+| `metadata` | text, default `'{}'` | JSON; a clone carries `cloned_from`, a shared store `remote` (the URL set with `dms store remote`). |
 | `created_at`, `updated_at` | text, not null | |
 | `archived_at` | text | Set once by archive. |
 
@@ -187,7 +187,7 @@ Index `changes_by_store` on `(store_id, created_at)`.
 | `DMS_CLAUDE_TOKEN_FILE` | runner | File holding a token from `claude setup-token`. Default `~/.config/dream-memory-store/claude-oauth-token`. Read only when the file exists and `CLAUDE_CODE_OAUTH_TOKEN` is not set. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | runner | Passed through to the agents when set; otherwise filled from the token file. |
 | `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | runner | Always set to `1` for the agents. |
-| `GIT_*` | git calls | Removed before every git call. `GIT_CONFIG_GLOBAL` is set to the null device and `GIT_CONFIG_NOSYSTEM=1`, so personal git settings never apply. |
+| `GIT_*` | git calls | Removed before every git call. `GIT_CONFIG_GLOBAL` is set to the null device and `GIT_CONFIG_NOSYSTEM=1`, so personal git settings never apply. Exception: the network calls of `store push` and `store pull` keep your git configuration and the variables starting with `GIT_SSH`, `GIT_ASKPASS`, `GIT_TERMINAL_PROMPT` and `GIT_SSL_`. |
 
 ## Transcript format and limits
 
@@ -283,12 +283,16 @@ stores.create_memory(store["id"], "/notes/deploy.md", "Deploy with make release.
 | `last_change` | `last_change(ref) -> str \| None` | id of the store's newest change |
 | `git_log` | `git_log(ref, limit: int = 20)` | list of commit dicts |
 | `rebuild_git` | `rebuild_git(ref)` | `{"store", "commits", "head"}` |
+| `set_remote` | `set_remote(ref, url: str \| None)` | `{"store", "slug", "remote"}`; `None` removes the remote |
+| `push` | `push(ref, force: bool = False)` | `{"store", "remote", "head", "forced"}`; `StoreError` when refused or git fails |
+| `pull` | `pull(ref)` | `{"store", "remote", "before", "after", "fast_forward", "synced"}`; `StoreError` when refused, diverged or git fails |
 | `lock` | context manager `lock(store_id)` | exclusive `flock` on `locks/<store_id>.lock` |
 | `tx` | context manager `tx()` | `begin immediate` … `commit`, rollback on error |
 | `writable` | context manager `writable(store_id)` | lifts protection for the duration, then restores it |
 
 Module functions: `slugify(name) -> str`, `sha256(text) -> str`, `norm_path(path) -> str`,
-`norm_prefix(prefix) -> str`, `open_stores(paths) -> Stores`. Constants: `MAX_MEMORIES`,
+`norm_prefix(prefix) -> str`, `display_url(url) -> str` (a URL without user name and
+password), `open_stores(paths) -> Stores`. Constants: `MAX_MEMORIES`,
 `MAX_INSTRUCTIONS`.
 
 | Exception | `code` | Raised when |

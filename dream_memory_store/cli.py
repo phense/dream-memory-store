@@ -79,6 +79,17 @@ def build_parser() -> argparse.ArgumentParser:
     s = st.add_parser("clone"); s.add_argument("store"); s.add_argument("name")
     s = st.add_parser("log", help="the store's git history (committed automatically)")
     s.add_argument("store"); s.add_argument("--limit", type=int, default=20)
+    s = st.add_parser("remote", help="show, set or remove the git remote the store is shared"
+                                     " through")
+    s.add_argument("store"); s.add_argument("url", nargs="?")
+    s.add_argument("--unset", action="store_true", help="remove the remote")
+    s = st.add_parser("push", help="push the store's history and tags to its remote")
+    s.add_argument("store")
+    s.add_argument("--force", action="store_true",
+                   help="overwrite the remote history (after redaction or git-rebuild)")
+    s = st.add_parser("pull", help="fast-forward the store to its remote and record the"
+                                   " changes as versions")
+    s.add_argument("store")
     s = st.add_parser("git-rebuild", help="recreate the git history from the recorded versions"
                                           " (backfill for stores from before git history)")
     s.add_argument("store")
@@ -239,6 +250,18 @@ def cmd_store(args, stores: Stores):
         return out(stores.git_log(args.store, args.limit))
     if a == "git-rebuild":
         return out(stores.rebuild_git(args.store))
+    if a == "remote":
+        if args.unset and args.url:
+            raise ValueError("give a URL or --unset, not both")
+        if args.unset or args.url:
+            return out(stores.set_remote(args.store, None if args.unset else args.url))
+        store = stores.get(args.store)
+        return out({"store": store["id"], "slug": store["slug"],
+                    "remote": (store.get("metadata") or {}).get("remote")})
+    if a == "push":
+        return out(stores.push(args.store, force=args.force))
+    if a == "pull":
+        return out(stores.pull(args.store))
 
 
 def cmd_memory(args, stores: Stores):

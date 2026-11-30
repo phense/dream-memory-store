@@ -572,6 +572,105 @@ class Stores:
             commits = self._rebuild_git(store)
         return {"store": store["id"], "commits": commits, "head": self.repo(store).head()}
 
+    # --- sharing through a git remote ------------------------------------------------------
+
+    def set_remote(self, ref: str, url: str | None) -> dict:
+        """Record ``url`` as the store's remote (metadata ``remote`` and git ``origin``);
+        ``None`` removes both."""
+        store = self.get(ref)
+        if url is not None and not url.strip():
+            raise StoreError("remote URL must not be empty")
+        metadata = dict(store.get("metadata") or {})
+        if url is None:
+            metadata.pop("remote", None)
+        else:
+            metadata["remote"] = url.strip()
+        try:
+            self.repo(store).set_remote(url.strip() if url else None)
+        except (GitError, OSError) as exc:
+            raise StoreError(f"cannot set the git remote of {store['slug']}: {exc}") from exc
+        self.db.execute("update stores set metadata=?, updated_at=? where id=?",
+                        (json.dumps(metadata), ids.now(), store["id"]))
+        return {"store": store["id"], "slug": store["slug"], "remote": metadata.get("remote")}
+
+    def _remote_repo(self, store: dict) -> tuple[StoreRepo, str]:
+        url = (store.get("metadata") or {}).get("remote")
+        if not url:
+            raise StoreError(f"store {store['slug']} has no remote; set one with"
+                             f" `dms store remote {store['slug']} <url>`")
+        repo = self.repo(store)
+        if repo.remote_url() != url:
+            repo.set_remote(url)
+        return repo, url
+
+    def push(self, ref: str, force: bool = False) -> dict:
+        """Push the store's ``main`` and tags to its remote. Refused while the mount holds
+        changes that are not committed yet: sync them first."""
+        store = self.get(ref)
+        with self.lock(store["id"]):
+            repo, url = self._remote_repo(store)
+            try:
+                if not repo.head():
+                    raise StoreError(f"store {store['slug']} has no commit to push yet")
+                dirty = repo.dirty()
+                if dirty:
+                    raise StoreError(
+                        f"store {store['slug']} has {len(dirty)} uncommitted change(s) in its"
+                        f" directory; run `dms store sync {store['slug']}` first")
+                repo.push(force=force)
+            except GitError as exc:
+                raise StoreError(f"push of {store['slug']} to {display_url(url)} failed: {exc}")
+            return {"store": store["id"], "remote": url, "head": repo.head(), "forced": force}
+
+    def pull(self, ref: str) -> dict:
+        """Fetch the remote and fast-forward the mount to it, then record what arrived as
+        versions with actor ``pull:<remote>``.
+
+        Only a fast-forward is done: a store whose history has commits the remote lacks is
+        refused. The merge leaves the work tree equal to the new HEAD, so the sync records the
+        versions without a second commit. Protection of the directory is lifted for the merge
+        and restored afterwards."""
+        store = self.get(ref)
+        with self.lock(store["id"]):
+            repo, url = self._remote_repo(store)
+            actor = f"pull:{display_url(url)}"
+            try:
+                before = repo.head()
+                dirty = repo.dirty()
+                if dirty:
+                    raise StoreError(
+                        f"store {store['slug']} has {len(dirty)} change(s) in its directory"
+                        " that are not in its history; a pulled copy must not be written"
+                        " locally. Record them with `dms store sync` and push them from the"
+                        " host that dreams, or remove them, then pull again")
+                fetched = repo.fetch()
+                if not fetched:
+                    raise StoreError(f"the remote {display_url(url)} has no main branch yet")
+                if before and before != fetched and not repo.is_ancestor(before, fetched):
+                    raise StoreError(
+                        f"store {store['slug']} and {display_url(url)} have diverged: the"
+                        " local history has commits the remote lacks, or the remote history"
+                        " was rewritten (redaction, git-rebuild). Only fast-forward pulls are"
+                        " done. Push from this host if it is the one that dreams; otherwise"
+                        " start a fresh copy (dms store create, remote, pull)")
+                if before != fetched:
+                    with self.writable(store["id"]):
+                        repo.fast_forward(fetched)
+            except GitError as exc:
+                raise StoreError(f"pull of {store['slug']} from {display_url(url)} failed:"
+                                 f" {exc}")
+            synced = self._sync_locked(store, actor=actor,
+                                       message=f"Pulled from {display_url(url)}.")
+            changed = any(synced[k] for k in synced)
+            if changed:
+                change = self.db.execute(
+                    "select id from changes where store_id=? order by created_at desc,"
+                    " rowid desc limit 1", (store["id"],)).fetchone()
+                self.db.execute("update changes set commit_sha=? where id=?",
+                                (fetched, change["id"]))
+            return {"store": store["id"], "remote": url, "before": before, "after": fetched,
+                    "fast_forward": before != fetched, "synced": synced}
+
     def _rebuild_git(self, store: dict) -> int:
         groups: list[tuple[str | None, list]] = []
         key_of: dict = {}
@@ -732,6 +831,11 @@ class Stores:
              len(content.encode()) if content is not None else 0, actor, ids.now(), change_id),
         )
         return version_id
+
+
+def display_url(url: str) -> str:
+    """A remote URL without user name or password, for messages and actors."""
+    return re.sub(r"^([a-z][a-z0-9+.-]*://)[^/@]*@", r"\1", url, flags=re.I)
 
 
 def open_stores(paths: Paths) -> Stores:

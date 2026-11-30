@@ -75,6 +75,9 @@ store files, goes to Anthropic as part of the model calls, exactly as in any Cla
 session. `dms` sets `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` for them, so Claude Code
 sends nothing beyond the model traffic it needs.
 
+`dms store push` sends a store's whole git history, every version that was not redacted, to
+the remote you set with `dms store remote`. Nothing is pushed unless you run it.
+
 Agents you give a mount to send what they read from the store to their own model provider:
 Claude Code to Anthropic, Codex to OpenAI, and so on. The mount note, including the preloaded
 `_pinned.md`, is part of every such session's context.

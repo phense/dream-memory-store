@@ -170,6 +170,13 @@ one. A `dream/` tag goes on the last change created at or before the dream ended
 that change is gone, on the last change created at or before the dream started. `dms store git-rebuild` runs the same rebuild
 on demand, for example for stores created before git history existed.
 
+A store can be shared through a git remote (`origin`, URL in the store's metadata). The hub
+that dreams pushes `main` and its tags; other machines fetch and fast-forward their copy,
+then `sync` with actor `pull:<url>`. After the fast-forward the work tree equals the new
+HEAD, so the sync writes versions but `commit` finds nothing to commit, and the change gets
+the pulled HEAD as its `commit_sha`. A copy's history stays identical to the hub's. Pulls
+refuse anything but a fast-forward, which is why only one machine may dream into a store.
+
 ## Design decisions
 
 **Deterministic orchestration instead of a lead agent.** In the cookbook, a lead agent writes
