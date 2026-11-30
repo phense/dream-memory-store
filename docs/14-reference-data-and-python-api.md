@@ -45,7 +45,10 @@ variable change it. The directories are created on first use.
 | `nightly-<slug>.json` | | `{"last_run": "<ISO time>"}` of the last fully completed `dms nightly`. |
 
 Outside `DMS_HOME`, the agent runner reads `~/.config/dream-memory-store/claude-oauth-token`
-if it exists (see [Environment variables](#environment-variables)).
+if it exists (see [Environment variables](#environment-variables)). `dms install --claude`
+writes a Claude Code `settings.json` (by default `~/.claude/settings.json`) and, before it
+changes an existing one, copies it to `settings.json.dms-backup-<YYYYMMDDTHHMMSSffffffZ>` in
+the same directory. The backups are never removed by `dms`.
 
 ### Files inside a store
 
@@ -387,6 +390,33 @@ organizer_model=model)`. Otherwise the analyzers and organizer run on the models
 
 `Mount.instructions` is available only from Python; on the command line the instructions
 come from the preload file.
+
+### Install (`dream_memory_store.install`)
+
+| Name | Signature | Returns |
+|---|---|---|
+| `install_claude` | `install_claude(paths, stores, mounts: list[Mount], *, settings: Path, uninstall=False, dry_run=False, base: list[str] \| None = None) -> dict` | the result `dms install` prints; `base` replaces the command prefix from `dms_command` |
+| `settings_path` | `settings_path(scope: str, project_dir=None, settings=None) -> Path` | the settings file for `user` or `project` scope, or `settings` |
+| `dms_command` | `dms_command(home: Path, *, argv0=None, executable=None) -> list[str]` | the absolute command prefix a hook uses, with `--home` for a non-default home |
+| `hook_commands` | `hook_commands(base, mounts) -> dict` | `{"SessionStart": str, "Stop": str \| None}` |
+| `merge` | `merge(data: dict, commands: dict, rules: dict, memory_root: Path) -> dict` | settings with the previous own entries replaced |
+| `strip_own` | `strip_own(data: dict, memory_root: Path) -> dict` | settings without the own entries |
+| `is_own_command` | `is_own_command(command) -> bool` | whether a hook command was written by `dms install` |
+
+`config.builtin_home() -> Path` returns `~/.local/share/dream-memory-store`, the home used
+when neither `--home` nor `DMS_HOME` is given.
+
+### Doctor (`dream_memory_store.doctor`)
+
+| Name | Signature | Returns |
+|---|---|---|
+| `run_checks` | `run_checks(paths, stores, *, claude=None, find_claude=None, env=None, alive=pid_alive) -> list[Check]` | every check in order. `claude(args) -> (exit code, stdout)` replaces the CLI calls, `find_claude()` the lookup of the binary, `env` the environment, `alive(pid)` the process check; tests pass fakes |
+| `Check` | dataclass: `name`, `status` (`ok`, `warn`, `fail`), `detail`, `fix` | |
+| `report` | `report(checks, as_json=False) -> str` | the text or JSON output |
+| `run_claude` | `run_claude(args, timeout=30) -> tuple[int, str]` | runs `claude` with `runner.child_env()` |
+| `pid_alive` | `pid_alive(pid) -> bool` | |
+
+Thresholds: `MIN_FREE_BYTES` (1 GB) and `WARN_MEMORIES` (9,000).
 
 ### Runner (`dream_memory_store.runner`)
 

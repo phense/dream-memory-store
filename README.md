@@ -82,12 +82,15 @@ dms store create team-wiki --description "What our agents learned"
 dms session import claude-code --since 7d --project my-app
 dms session list --project my-app            # pick the session ids you want
 dms dream create --store team-wiki --sessions <id>,<id>,<id> --in-place --wait
-dms hook claude-session-start --store team-wiki:read_only:/_pinned.md
+dms install --claude --store team-wiki:read_only:/_pinned.md
+dms doctor
 ```
 
-The last command prints what a Claude Code SessionStart hook hands to every new session.
-[Quick start: your first dream](docs/03-quick-start.md) walks through each step, shows the
-output and sets up the hook.
+`dms install --claude` adds the SessionStart hook and the permission rules to
+`~/.claude/settings.json`, so every new Claude Code session gets the store's mount note.
+`dms doctor` checks the login, git, disk space and the stores.
+[Quick start: your first dream](docs/03-quick-start.md) walks through each step and shows
+the output.
 
 ## Documentation
 

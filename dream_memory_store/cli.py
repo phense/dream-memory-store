@@ -11,9 +11,10 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import adapters
+from . import adapters, doctor
 from .config import paths as get_paths
 from .dream import DreamOptions, Dreams
+from .install import install_claude, settings_path
 from .mount import Mount, claude_commit, claude_permissions, claude_session_start, mount_note
 from .sessions import Sessions
 from .store import StoreError, Stores
@@ -173,6 +174,24 @@ def build_parser() -> argparse.ArgumentParser:
                    help="claude-commit: for Stop/SessionEnd hooks; records and commits what the"
                         " session wrote to its read_write stores")
     s.add_argument("--store", action="append", required=True)
+
+    s = sub.add_parser("install", help="write the hooks and permissions for stores into a"
+                                       " Claude Code settings.json")
+    s.add_argument("--claude", action="store_true", required=True,
+                   help="target Claude Code (the only target so far)")
+    s.add_argument("--store", action="append", default=[],
+                   help="store[:read_only|read_write[:preload-path]] (repeatable); every run"
+                        " lists all stores, it replaces what an earlier run wrote")
+    s.add_argument("--scope", choices=["user", "project"], default="user",
+                   help="user: ~/.claude/settings.json; project: <dir>/.claude/settings.json")
+    s.add_argument("--project-dir", help="project directory for --scope project (default: cwd)")
+    s.add_argument("--settings", help="settings file to change (overrides --scope)")
+    s.add_argument("--dry-run", action="store_true", help="print the result, change nothing")
+    s.add_argument("--uninstall", action="store_true",
+                   help="remove only the entries dms wrote")
+    s = sub.add_parser("doctor", help="check the Claude CLI, login, git, disk space, stores"
+                                      " and stale dreams")
+    s.add_argument("--json", action="store_true", help="print the checks as JSON")
 
     s = sub.add_parser("search", help="rank a store's files by query terms (for people;"
                                       " agents use their own grep)")
@@ -449,6 +468,17 @@ def main(argv=None) -> int:
             return proc.returncode
         elif args.cmd == "search":
             cmd_search(args, stores)
+        elif args.cmd == "install":
+            if args.uninstall and args.store:
+                raise ValueError("--uninstall takes no --store")
+            out(install_claude(paths, stores, parse_mounts(args.store),
+                               settings=settings_path(args.scope, args.project_dir,
+                                                      args.settings),
+                               uninstall=args.uninstall, dry_run=args.dry_run))
+        elif args.cmd == "doctor":
+            checks = doctor.run_checks(paths, stores)
+            print(doctor.report(checks, as_json=args.json))
+            return 1 if any(c.status == "fail" for c in checks) else 0
         elif args.cmd == "nightly":
             return cmd_nightly(args, paths.home, stores, sessions, Dreams(paths))
     except (StoreError, KeyError, ValueError) as exc:
