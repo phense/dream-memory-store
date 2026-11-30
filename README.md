@@ -8,6 +8,7 @@ that folder: new facts go in, duplicates merge, stale claims get corrected or ma
 conflicts. The dreaming agents are the newest Sonnet, logged in with your own Claude
 account. Dream-Memory-Store needs no API key, database server or hosted service.
 
+[![tests](https://github.com/phense/dream-memory-store/actions/workflows/tests.yml/badge.svg)](https://github.com/phense/dream-memory-store/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![version](https://img.shields.io/badge/version-0.1.0-informational.svg)](pyproject.toml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)

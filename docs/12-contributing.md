@@ -51,6 +51,10 @@ and its organizer merges two memories and leaves a stub, without starting `claud
 fixture in `tests/conftest.py` gives every test a fresh data directory under pytest's
 temporary path, so the tests never touch your real `DMS_HOME`.
 
+GitHub Actions runs the same suite on every pull request and every push to `main`, with
+Python 3.11, 3.12 and 3.13 on Ubuntu (`.github/workflows/tests.yml`). A pull request is
+merged only when all three jobs pass.
+
 ### Follow the project's rules
 
 Four rules apply to every change. They come from `CLAUDE.md` in the repository root.
