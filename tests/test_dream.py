@@ -95,7 +95,9 @@ def test_in_place_and_scoped_organizer(home, setup):
     assert done["outputs"][0]["memory_store_id"] == store["id"]
     labels = [p["label"] for p in done["report"]["organizer_passes"]]
     assert labels[-1] == "final" and any(x.startswith("scoped") for x in labels)
-    assert (home.records / done["id"] / "store-before" / "existing.md").exists()
+    assert done["report"]["restore_point"]["tag"] == f"pre-dream/{done['id']}"
+    assert not (home.records / done["id"] / "store-before").exists()
+    assert not (home.records / done["id"] / "inputs").exists()
 
 
 def test_failed_input_marks_dream_failed(home, setup):

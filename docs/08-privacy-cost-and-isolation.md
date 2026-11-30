@@ -41,13 +41,14 @@ Everything stays in one data directory, `DMS_HOME` (default
 | `dms.sqlite` | stores, memories, versions with full content, sessions, dreams | inside `DMS_HOME` (`0700`) |
 | `memory/<slug>/` | the store directories your agents read | normal file modes; `0444`/`0555` when protected |
 | `sessions/<id>.txt` | every imported transcript, rendered as text | folder `0700`, files `0600` |
-| `records/<dream>/` | the dream's copied inputs, agent logs, report, and for in-place dreams the `store-before` snapshot | folder `0700`, logs `0600` |
+| `records/<dream>/` | agent logs and report; while the dream runs (or with `--keep-inputs`) its copied inputs; a `store-before` copy of the store only for in-place dreams without git history | folder `0700`, logs `0600` |
 | `git/<slug>.git` | each store's git history | folder `0700` |
 
-Session text therefore exists in up to four places: `sessions/`, the `inputs/` of every dream
-that used the session, the agent logs in `records/<dream>/logs/` (each holds the agent's task
-message and its final reply), and, as far as the agents copied facts out of it, the store and
-its versions and git history. [Redacting a version](07-history-and-recovery.md) cleans the
+Session text therefore exists in up to four places: `sessions/`; the `inputs/` of a dream that
+used the session, while the dream runs, and afterwards only if it ran with `--keep-inputs` or
+was killed before it ended; the agent logs in `records/<dream>/logs/` (each holds the agent's
+task message and its final reply); and, as far as the agents copied facts out of it, the
+store and its versions and git history. [Redacting a version](07-history-and-recovery.md) cleans the
 version records and git, not the other places.
 
 ### What is cleaned before it is stored
@@ -154,8 +155,8 @@ they already have; there is no search service or embedding model to run.
 - Before you import a source, decide whether its transcripts may go to Anthropic and be kept
   in `DMS_HOME`. Use `--project` and `--since` to import only what you mean to.
 - Treat `DMS_HOME` like the transcripts themselves: back it up, keep it on an encrypted
-  disk if your sessions are confidential, and delete old `records/<dream>/` folders when you
-  no longer need them for recovery.
+  disk if your sessions are confidential, and run `dms dream prune-records` now and then to
+  delete leftover inputs and store copies of dreams older than 30 days.
 - When a secret reached a store, redact the versions and then check `records/` and
   `sessions/` as described in [History, rollback and redaction](07-history-and-recovery.md).
 - Check `cost_usd_list_price` after your first dreams, then size `--organize-every`, the

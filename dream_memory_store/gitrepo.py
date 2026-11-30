@@ -9,6 +9,7 @@ Nobody commits by hand. ``Stores`` commits at the points where a unit of change 
 - each memory-API write (create, update, rename, delete) is one commit,
 - each ``sync`` that finds changes is one commit, attributed to the actor that made them
   (one analyzer group, one organizer pass, a stub sweep, a live session),
+- an in-place dream tags the state it starts from ``pre-dream/<id>``,
 - a completed dream is tagged ``dream/<id>``.
 
 Commit messages say who changed what; for dream steps the body carries the agents' own
@@ -122,9 +123,13 @@ class StoreRepo:
         proc = self.git("rev-parse", "--verify", "-q", "HEAD", check=False)
         return proc.stdout.decode().strip() or None
 
-    def tag(self, name: str, ref: str = "HEAD") -> None:
-        if self.head():
-            self.git("tag", "-f", name, ref)
+    def tag(self, name: str, ref: str = "HEAD") -> str | None:
+        """Point ``name`` at ``ref``; returns the tagged commit, or ``None`` without a HEAD."""
+        head = self.head()
+        if not head:
+            return None
+        self.git("tag", "-f", name, ref)
+        return self.git("rev-parse", "--verify", "-q", f"{name}^{{commit}}").stdout.decode().strip()
 
     def clone_from(self, source: "StoreRepo") -> None:
         """Start this repository with the full history of ``source``."""

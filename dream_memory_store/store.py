@@ -545,12 +545,22 @@ class Stores:
 
     # --- git history ----------------------------------------------------------------------
 
-    def tag(self, ref: str, name: str) -> None:
+    def tag(self, ref: str, name: str) -> str | None:
+        """Tag the store's HEAD; returns the tagged commit, or ``None`` when the store has no
+        commit yet or git failed (a warning is printed for the latter)."""
         store = self.get(ref)
         try:
-            self.repo(store).tag(name)
+            return self.repo(store).tag(name)
         except (GitError, OSError) as exc:
             self._git_warn(store, exc)
+            return None
+
+    def last_change(self, ref: str) -> str | None:
+        """The id of the store's most recent recorded change."""
+        store = self.get(ref)
+        r = self.db.execute("select id from changes where store_id=?"
+                            " order by created_at desc, rowid desc limit 1", (store["id"],)).fetchone()
+        return r["id"] if r else None
 
     def git_log(self, ref: str, limit: int = 20) -> list[dict]:
         return self.repo(self.get(ref)).log(limit)
@@ -611,6 +621,7 @@ class Stores:
                     last = n
             if last:
                 tags[f"dream/{d['id']}"] = last
+        tags.update(self._pre_dream_tags(store, changes, change_ids))
         repo = self.repo(store)
         marks = repo.rebuild(changes, tags)
         for change_id, sha in zip(change_ids, marks):
@@ -618,6 +629,32 @@ class Stores:
                 self.db.execute("update changes set commit_sha=? where id=?", (sha, change_id))
         repo.commit("rebuild", "rebuild: reconcile history with the mount")
         return len(changes)
+
+    def _pre_dream_tags(self, store: dict, changes: list, change_ids: list) -> dict[str, int]:
+        """``pre-dream/<id>`` tags of in-place dreams that set one: at the change the dream
+        recorded as its starting point, else at the last change created at or before the
+        dream started."""
+        tags = {}
+        for d in self.db.execute("select id, outputs, report, started_at from dreams"
+                                 " where started_at is not null"):
+            try:
+                outputs = json.loads(d["outputs"] or "[]")
+                point = (json.loads(d["report"] or "{}") or {}).get("restore_point") or {}
+            except (json.JSONDecodeError, AttributeError):
+                continue
+            if point.get("type") != "git_tag" or not any(
+                    o.get("memory_store_id") == store["id"] for o in outputs):
+                continue
+            if point.get("change") and point["change"] in change_ids:
+                index = change_ids.index(point["change"]) + 1
+            else:
+                index = 0
+                for n, c in enumerate(changes, 1):
+                    if c.created_at <= d["started_at"]:
+                        index = n
+            if index:
+                tags[point.get("tag") or f"pre-dream/{d['id']}"] = index
+        return tags
 
     def _git_ensure(self, store: dict) -> None:
         try:

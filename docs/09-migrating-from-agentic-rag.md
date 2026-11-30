@@ -38,8 +38,8 @@ linked Markdown files with an `_index.md`.
   becomes about 100 packages and costs roughly $30 at list price. On a subscription the
   tokens count against your plan instead (see
   [Privacy, cost and agent isolation](08-privacy-cost-and-isolation.md)).
-- Enough disk space for `DMS_HOME`: every dream keeps a copy of its inputs and a snapshot of
-  the store under `records/`.
+- Enough disk space for `DMS_HOME`: every dream copies its inputs to `records/` while it
+  runs and keeps one log per agent there afterwards.
 
 The scripts read `DMS_HOME` from the environment. Export it before you start if you do not
 use the default `~/.local/share/dream-memory-store`.

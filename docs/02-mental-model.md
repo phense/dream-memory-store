@@ -117,8 +117,8 @@ A **dream** takes one store and 1 to 100 sessions. Two kinds of Claude agent do 
 
 By default the dream copies the input store to a new output store and writes only there,
 as the hosted [Dreams API](https://platform.claude.com/docs/en/managed-agents/dreams) does.
-With `--in-place` it saves a snapshot and then writes into the input store itself, the way
-the cookbook's nightly run does. After each analyzer group and each organizer run the
+With `--in-place` it tags the store's git history `pre-dream/<id>` and then writes into the
+input store itself, the way the cookbook's nightly run does. After each analyzer group and each organizer run the
 changes are recorded and committed, so you can follow the dream step by step in the store's
 history. [Running dreams](05-running-dreams.md) shows the full sequence.
 

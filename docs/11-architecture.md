@@ -83,10 +83,12 @@ answers.
 
 1. **Prepare.** The dream must be `pending`. It turns `running`, records its process id and
    installs a SIGTERM handler, so `dms dream cancel` from another process can stop it.
-2. **Choose the output.** With `in_place`, the store's files are copied to
-   `records/<dream>/store-before/` and the input store is the output. Otherwise
-   `Stores.clone` creates a new store with the files and the git history. The output store
-   is made writable.
+2. **Choose the output.** With `in_place`, the input store is the output: a `sync` with actor
+   `external` records direct edits, and the resulting HEAD is tagged `pre-dream/<dream>`;
+   `report.restore_point` names the tag, its commit and its change. Without git, or without
+   a first commit, the files are copied to `records/<dream>/store-before/` instead.
+   Otherwise `Stores.clone` creates a new store with the files and the git history. The
+   output store is made writable.
 3. **Copy the inputs.** Each session's transcript is copied to
    `records/<dream>/inputs/<NNN>-<session>.txt` with mode `0400`; the folder gets `0500`.
 4. **Fill the prompts.** `{mem_dir}` becomes the output directory, `{run_preferences}` the
@@ -103,7 +105,8 @@ answers.
    are counted. The dream is `completed` only if every transcript was analyzed and the final
    organizer finished. In every case the remaining agents are stopped, a last sync with actor
    `<dream>:final` runs and the output store gets back the protection it had before. A completed
-   dream gets the git tag `dream/<id>`; `report.json` is written.
+   dream gets the git tag `dream/<id>`. Unless `keep_inputs` is set, `records/<dream>/inputs/`
+   is deleted; `report.json` is written.
 
 A failed or canceled dream keeps its partial output, as in the Dreams API.
 
@@ -156,8 +159,11 @@ Redaction cannot be done in git with ordinary commits, because the old text stay
 commits. So `redact_version` rebuilds the repository from the versions table. It groups the
 versions by change, writes a `git fast-import` stream into a fresh repository with each
 change's subject, body, author and timestamp, replaces redacted content with
-`[redacted <version> at <time>]`, re-creates the `dream/<id>` tags of completed dreams, and
-swaps the fresh repository in for the old one. `dms store git-rebuild` runs the same rebuild
+`[redacted <version> at <time>]`, re-creates the `dream/<id>` tags of completed dreams and
+the `pre-dream/<id>` tags of in-place dreams, and swaps the fresh repository in for the old
+one. A `dream/` tag goes on the last change created at or before the dream ended. A
+`pre-dream/` tag goes on the change recorded in the dream's `report.restore_point`, or, if
+that change is gone, on the last change created at or before the dream started. `dms store git-rebuild` runs the same rebuild
 on demand, for example for stores created before git history existed.
 
 ## Design decisions
