@@ -98,6 +98,7 @@ class DreamOptions:
     wait_on_limit: bool = True  # sleep until a usage limit resets, then retry the agent
     max_limit_wait_s: int = 6 * 3600
     keep_inputs: bool = False  # keep records/<dream>/inputs/ after the dream ends
+    resumed_from: str | None = None  # the failed or canceled dream this one continues
 
 
 LIMIT_HIT = re.compile(r"hit your .{0,40}limit", re.I)
@@ -232,6 +233,64 @@ class Dreams:
         if not dream["archived_at"]:
             self._set(dream_id, archived_at=ids.now())
         return self.get(dream_id)
+
+    def analyzed_sessions(self, store: str) -> set[str]:
+        """Sessions already analyzed into ``store`` (id, slug or name) by dreams that wrote it.
+
+        A completed dream counts all its sessions. A failed or canceled one counts the
+        sessions of the analyzer groups it finished (the first ``sum(report.groups[].inputs)``
+        in input order) minus those named in ``report.failures`` (``NNN-<session>.txt``)."""
+        store_id = self.stores.get(store)["id"]
+        done: set[str] = set()
+        with self._lock:
+            rows = self.db.execute("select id from dreams where status in"
+                                   " ('completed','failed','canceled')").fetchall()
+        for (dream_id,) in rows:
+            d = self.get(dream_id)
+            if not any(o.get("memory_store_id") == store_id for o in d["outputs"] or []):
+                continue
+            session_ids = next((i["session_ids"] for i in d["inputs"]
+                                if i["type"] == "sessions"), [])
+            if d["status"] == "completed":
+                done |= set(session_ids)
+                continue
+            report = d.get("report") or {}
+            attempted = sum(g.get("inputs", 0) for g in report.get("groups", []))
+            failed = {f["input"].split("-", 1)[1].removesuffix(".txt")
+                      for f in report.get("failures", []) if "-" in f.get("input", "")}
+            done |= {i for i in session_ids[:attempted] if i not in failed}
+        return done
+
+    def resume(self, dream_id: str) -> dict:
+        """A new, pending dream that continues a failed or canceled one.
+
+        It takes the sessions of ``dream_id`` that no dream has analyzed into its output store
+        yet, with the same model, instructions and options, and writes in place into that
+        output store. With nothing left it is an organize-only dream, so the store still gets
+        its final organizer pass. ``options.resumed_from`` names ``dream_id``."""
+        dream = self.get(dream_id)
+        if dream["status"] not in ("failed", "canceled"):
+            hint = " (cancel a dream whose process is gone first)" if dream["status"] == \
+                "running" else ""
+            raise ValueError(f"dream {dream_id} is {dream['status']}; only a failed or canceled"
+                             f" dream can be resumed{hint}")
+        opts = DreamOptions(**dream["options"])
+        opts.resumed_from = dream_id
+        session_ids = next((i["session_ids"] for i in dream["inputs"]
+                            if i["type"] == "sessions"), [])
+        outputs = [o["memory_store_id"] for o in dream["outputs"] or []
+                   if o.get("type") == "memory_store"]
+        if outputs:
+            target = outputs[0]
+            opts.in_place = True
+        else:  # failed before it had an output store: start over as the original would
+            target = next(i["memory_store_id"] for i in dream["inputs"]
+                          if i["type"] == "memory_store")
+        done = self.analyzed_sessions(target) if outputs else set()
+        remaining = [s for s in session_ids if s not in done]
+        return self.create(target, remaining, model=dream["model"],
+                           instructions=dream["instructions"], options=opts,
+                           organize_only=not remaining)
 
     def _set(self, dream_id: str, **fields) -> None:
         enc = {k: json.dumps(v) if isinstance(v, (dict, list)) else v for k, v in fields.items()}

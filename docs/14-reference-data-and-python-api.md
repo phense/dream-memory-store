@@ -322,6 +322,8 @@ Claude Code agents, as the tests do.
 | `cancel` | `cancel(dream_id: str)` | dream dict |
 | `archive` | `archive(dream_id: str)` | dream dict |
 | `run` | `run(dream_id: str, progress=print)` | the finished dream dict; `progress` receives one line per group and organizer pass |
+| `analyzed_sessions` | `analyzed_sessions(store: str) -> set[str]` | ids of the sessions already analyzed into `store` (id, slug or name) by dreams whose output it is: all inputs of a completed dream; of a failed or canceled one the first `sum(report.groups[].inputs)` inputs in input order, minus those named in `report.failures` |
+| `resume` | `resume(dream_id: str)` | a new `pending` dream over the sessions of a `failed` or `canceled` dream that `analyzed_sessions` of its output store does not contain, in place into that store, with the same model, instructions and options and `options.resumed_from` set; organize-only when none is left; `ValueError` for other statuses |
 | `prune_records` | `prune_records(older_than_days: int = 30, dry_run: bool = False)` | `{"dry_run", "older_than_days", "removed": [{"dream", "path", "bytes"}], "bytes"}`; deletes `store-before/` and `inputs/` of dreams that ended before the cut-off |
 
 When `options` is omitted, `create` uses `DreamOptions(analyzer_model=model,
@@ -344,6 +346,7 @@ organizer_model=model)`. Otherwise the analyzers and organizer run on the models
 | `wait_on_limit` | bool | `True` | On a usage-limit error, sleep until the reset time in the message (plus 120 s; 15 min if none is given) and retry, at most three times. `--no-limit-wait` sets it to `False`. |
 | `max_limit_wait_s` | int | `21600` | Longest single wait; a later reset ends the agent as failed. |
 | `keep_inputs` | bool | `False` | Keep `records/<dream>/inputs/` after the dream ends. `--keep-inputs` sets it. |
+| `resumed_from` | str or None | `None` | Set by `resume`: the failed or canceled dream this one continues. |
 
 #### Usage
 

@@ -154,6 +154,9 @@ Dreams.
 | | `--keep-inputs` | off | Keep the read-only copies of the transcripts in `records/<dream>/inputs/` after the dream ends. Without it they are deleted at the end, whatever the status. |
 | `dms dream organize` | `--store STORE` (required), `--model`, `--instructions`, `--detach` | `sonnet` | Creates and runs an organize-only dream: no sessions, in place, only the final organizer pass. Exit code 1 unless it completes. |
 | `dms dream run <dream>` | | | Runs a `pending` dream in the foreground and prints the finished dream. |
+| `dms dream resume <dream>` | | | For a `failed` or `canceled` dream: creates a new dream over its sessions that no dream has analyzed into its output store yet, with the same model, instructions and options, in place into that output store, and `options.resumed_from` set to `<dream>`. With no session left it creates an organize-only dream. Prints the new dream. Any other status is refused (`ValueError`, exit 2). |
+| | `--wait` | off | Run the new dream now; exit code as `dms dream run`. |
+| | `--detach` | off | Run it in a background process; the printed dream gains a `log` path. |
 | `dms dream get <dream>` | | | Prints the dream. |
 | `dms dream list` | `--all` | off | Dreams newest first. Without `--all`, archived dreams are left out. |
 | | `--limit N` | `20` | Maximum number of dreams; values above 100 count as 100. |
@@ -162,12 +165,12 @@ Dreams.
 | `dms dream prune-records` | `--older-than-days N` | `30` | Deletes `records/<dream>/store-before/` and `records/<dream>/inputs/` of every `completed`, `failed` or `canceled` dream that ended more than N days ago (archived dreams included). Logs, `report.json`, `pending` and `running` dreams are left alone. Prints `{"dry_run", "older_than_days", "removed": [{"dream", "path", "bytes"}], "bytes"}`; `bytes` is the total freed. |
 | | `--dry-run` | off | Only list what would be removed. |
 
-`--wait` and `--detach` exclude each other. With neither, `dms dream create` only records the
-dream as `pending`; start it with `dms dream run <dream>`.
+`--wait` and `--detach` exclude each other. With neither, `dms dream create` and
+`dms dream resume` only record the dream as `pending`; start it with `dms dream run <dream>`.
 
 A dream's `status` moves `pending` → `running` → `completed`, `failed` or `canceled`.
-`--wait` and `dms dream run` exit with code 0 only for `completed`, otherwise with 1; the
-output's `status` and `error` say why.
+`--wait`, `dms dream run` and `dms dream organize` exit with code 0 only for `completed`,
+otherwise with 1; the output's `status` and `error` say why.
 
 | `error.type` | When |
 |---|---|
@@ -238,7 +241,7 @@ window for the next run. Prints `{"since", "sessions", "dreams": [{"id", "status
 | Exit code | When |
 |---|---|
 | `0` | Success. `dms dream create` without `--wait` returns 0 once the dream is recorded or started, whatever its later outcome. |
-| `1` | `dms dream create --wait`, `dms dream run` or `dms nightly`: a dream did not complete. `dms store delete` without `--yes`. |
+| `1` | `dms dream create --wait`, `dms dream resume --wait`, `dms dream run`, `dms dream organize` or `dms nightly`: a dream did not complete. `dms store delete` without `--yes`. |
 | `2` | A refused request, printed on standard error as `{"error": {"type": …, "message": …}}`. Invalid command-line arguments also exit with 2, with argparse's usage message instead of JSON. |
 | git's code | `dms git`. |
 
@@ -250,7 +253,7 @@ window for the next run. Prints `{"since", "sessions", "dreams": [{"id", "status
 | `precondition_failed` | `--precondition` does not match the memory's `content_sha256`. |
 | `memory_limit_exceeded` | The write would take the store over 10,000 memories. |
 | `KeyError` | Unknown session, dream or source. |
-| `ValueError` | Dream rule broken: session count, archived input store, wrong status for run, cancel or archive; a source without discovery and no `refs`; an access other than `read_only` or `read_write`, or more than 8 stores, in `--store`. |
+| `ValueError` | Dream rule broken: session count, archived input store, wrong status for run, resume, cancel or archive; a source without discovery and no `refs`; an access other than `read_only` or `read_write`, or more than 8 stores, in `--store`. |
 
 ## Limits and defaults
 
