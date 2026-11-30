@@ -9,7 +9,7 @@ version: 0.1.0
 depends_on: [C-040]
 assets: [A-002]
 last_reviewed: unreviewed
-summary: Start, follow, review and clean up a dream; resume a failed one; steer it with instructions; size it for many sessions; dream in place and undo it; prune old dream records; and run it every night from cron.
+summary: Start, follow, review and clean up a dream; resume a failed one; steer it with instructions; size it for many sessions; dream in place and undo it; prune old dream records; run it every night from cron; and measure with dms eval whether the memory answers better.
 ---
 
 # Running dreams
@@ -452,6 +452,58 @@ To share the store with other machines, add `&& /full/path/to/.venv/bin/dms stor
 team-wiki` to the same line: the push then runs only after a night whose dreams all
 completed. The other machines pull a read-only copy; see
 [Share a store with other machines](07-history-and-recovery.md#share-a-store-with-other-machines).
+
+## Measure whether the memory improves
+
+`dms eval` asks your stores a fixed set of questions and lets a judge score the answers. Each
+run is kept in a history, so you can see whether the scores rise as dreams add to the store.
+
+1. Write a questions file: a JSON list in which every entry has `id`, `domain`, `question`
+   and `facts`, the key facts a good answer states. `domain` names the store that should know
+   the answer, by name or slug. Start from `scripts/eval/questions.example.json`:
+
+   ```json
+   [{"id": "ex-1", "domain": "team-wiki",
+     "question": "Which database does the reporting service use, and since when?",
+     "facts": ["PostgreSQL 16", "since the migration on 2026-03-02"]}]
+   ```
+
+2. Run it:
+
+   ```bash
+   dms eval --questions my-questions.json
+   ```
+
+3. Run it again after the next dreams, and look at the trend:
+
+   ```bash
+   dms eval history --store team-wiki
+   ```
+
+For each question one isolated agent answers with only the store directories and the file
+tools Read, Glob and Grep, and a judge agent counts how many key facts the answer states.
+Both use Sonnet unless you pass `--model`. If a store named `general` exists, it is mounted
+next to the question's store. `--store-map ops=team-wiki` sends the questions of domain `ops`
+to the store `team-wiki`. A domain that names no store stops the command before any agent
+runs.
+
+The output names the results file (`DMS_HOME/eval/results-<time>.json` unless you pass
+`--out`) and the summary per system: `mean_score` (share of key facts stated),
+`contradictions`, `mean_cost_usd`, `mean_input_tokens`, `mean_seconds`, `mean_turns` and
+`not_found` (answers that say `not found`). Every run also appends one line to
+`DMS_HOME/eval/history.jsonl`, with each store's git HEAD and memory count next to the
+scores. `dms eval history` lists those lines, oldest first, with `scores` per system and
+`change`, the difference to the line before.
+
+Scores from one run vary. `--runs 2` asks each question twice. A run that failed part-way
+can be finished with `--resume <results file>`: graded answers are kept, the rest run again.
+Each answer and each grade is a Claude Code call, so a run of 20 questions costs about 40
+calls per run.
+
+To score every night after the dreams, add `--eval-questions my-questions.json` to
+`dms nightly`. The evaluation runs only when the night had new sessions and all its dreams
+completed; questions whose domain names no store are asked of the nightly store. A failed
+evaluation is reported under `eval` in the output and does not change the exit code.
 
 ## Check that it worked
 

@@ -14,6 +14,7 @@ from pathlib import Path
 from . import adapters, doctor
 from .config import paths as get_paths
 from .dream import DreamOptions, Dreams
+from .evaluate import EvalOptions, Evaluator, evaluate_file, parse_store_map
 from .install import install_claude, settings_path
 from .mount import Mount, claude_commit, claude_permissions, claude_session_start, mount_note
 from .sessions import Sessions
@@ -208,6 +209,26 @@ def build_parser() -> argparse.ArgumentParser:
                                       " agents use their own grep)")
     s.add_argument("store"); s.add_argument("query"); s.add_argument("--limit", type=int, default=10)
 
+    s = sub.add_parser("eval", help="score how well the stores answer a questions file;"
+                                    " `dms eval history` shows the trend")
+    s.add_argument("action", nargs="?", choices=["run", "history"], default="run")
+    s.add_argument("--questions", help="JSON list of {id, domain, question, facts}")
+    s.add_argument("--store-map", default="",
+                   help="domain=store,... (default: a store named like the domain)")
+    s.add_argument("--systems", default="dms", help="comma-separated: dms, rag")
+    s.add_argument("--runs", type=int, default=1, help="answers per question and system")
+    s.add_argument("--parallel", type=int, default=3)
+    s.add_argument("--model", default=os.environ.get("DMS_MODEL", "sonnet"),
+                   help="model for the answering agents and the judge")
+    s.add_argument("--persona", default="You are an assistant.",
+                   help="first sentence of the answer prompt, e.g. your team's role")
+    s.add_argument("--mcp-python", default="python3",
+                   help="python that can import agentic_rag (only for the rag system)")
+    s.add_argument("--resume", help="earlier results file: keep its graded answers and rerun"
+                                    " only failed or ungraded ones")
+    s.add_argument("--out", help="results file (default: DMS_HOME/eval/results-<time>.json)")
+    s.add_argument("--store", help="history: only runs that included this store")
+
     s = sub.add_parser("nightly", help="import new sessions and dream over them in place")
     s.add_argument("--store", required=True)
     s.add_argument("--source", default="claude-code,codex,agy")
@@ -217,6 +238,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--instructions", default="")
     s.add_argument("--organize-every", type=int, default=0)
     s.add_argument("--parallel", type=int, default=int(os.environ.get("DMS_PARALLEL", "4")))
+    s.add_argument("--eval-questions", help="after a night whose dreams all completed, run"
+                                            " `dms eval` with this questions file")
     return p
 
 
@@ -453,8 +476,35 @@ def cmd_nightly(args, home: Path, stores: Stores, sessions: Sessions, dreams: Dr
     done = all(d["status"] == "completed" for d in finished)
     state["last_run"] = (started if done else since).isoformat()
     state_file.write_text(json.dumps(state, indent=1))
-    out({"since": iso(since), "sessions": len(new), "dreams": results})
+    result = {"since": iso(since), "sessions": len(new), "dreams": results}
+    if args.eval_questions and done and finished:
+        try:
+            result["eval"] = evaluate_file(
+                stores.paths, stores, args.eval_questions,
+                EvalOptions(model=args.model, default_store=store["id"]), runner=eval_runner)
+        except Exception as exc:  # the night itself succeeded; report, do not fail it
+            result["eval"] = {"error": f"{type(exc).__name__}: {exc}"}
+    out(result)
     return 0 if done else 1
+
+
+def cmd_eval(args, paths, stores: Stores):
+    if args.action == "history":
+        return out(Evaluator(paths, stores).history(args.store))
+    if not args.questions:
+        raise ValueError("dms eval needs --questions FILE")
+    opts = EvalOptions(systems=[s.strip() for s in args.systems.split(",") if s.strip()],
+                       runs=args.runs, parallel=args.parallel, model=args.model,
+                       persona=args.persona, mcp_python=args.mcp_python,
+                       store_map=parse_store_map(args.store_map))
+    return out(evaluate_file(paths, stores, args.questions, opts, resume_file=args.resume,
+                             out_file=args.out, runner=eval_runner))
+
+
+def eval_runner(*args, **kwargs):
+    """The agent call of ``dms eval``; tests replace it."""
+    from .evaluate import run_claude
+    return run_claude(*args, **kwargs)
 
 
 def main(argv=None) -> int:
@@ -502,6 +552,8 @@ def main(argv=None) -> int:
             checks = doctor.run_checks(paths, stores)
             print(doctor.report(checks, as_json=args.json))
             return 1 if any(c.status == "fail" for c in checks) else 0
+        elif args.cmd == "eval":
+            cmd_eval(args, paths, stores)
         elif args.cmd == "nightly":
             return cmd_nightly(args, paths.home, stores, sessions, Dreams(paths))
     except (StoreError, KeyError, ValueError) as exc:

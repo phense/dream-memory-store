@@ -174,28 +174,28 @@ in `report.failures`.
 
 ### Compare the two systems
 
-`scripts/eval/compare.py` asks the same questions to both systems and lets a judge score
-the answers. For each question and run, one isolated Sonnet agent answers with only the
-agentic-rag MCP server (read-only: `memory_search`, `memory_get`, `memory_neighbors`), and
-another one with only the store directories (Read, Glob, Grep). A Sonnet judge counts how
-many of the question's key facts each answer states.
+`dms eval` asks the same questions to both systems and lets a judge score the answers. For
+each question and run, one isolated Sonnet agent answers with only the agentic-rag MCP server
+(read-only: `memory_search`, `memory_get`, `memory_neighbors`), and another one with only the
+store directories (Read, Glob, Grep). A Sonnet judge counts how many of the question's key
+facts each answer states. [Measure whether the memory improves](05-running-dreams.md#measure-whether-the-memory-improves)
+describes the command in full; this section adds the `rag` side.
 
 1. Write a questions file. Each entry has `id`, `domain`, `question` and `facts`; the
-   domain names both the agentic-rag domain and the store directory. Start from
+   domain names both the agentic-rag domain and the store. Start from
    `scripts/eval/questions.example.json`.
 2. Run the comparison:
 
    ```bash
-   python3 scripts/eval/compare.py --questions my-questions.json \
-       --stores-root "$DMS_HOME/memory" --mcp-python <python with agentic_rag> \
-       --runs 2 --out results.json
+   dms eval --questions my-questions.json --systems dms,rag \
+       --mcp-python <python with agentic_rag> --runs 2 --out results.json
    ```
 
-   `--stores-root` is the folder that holds the store directories. `--mcp-python` is a
-   Python interpreter that can import `agentic_rag`. Use `--store-map ops=ops-wiki` when a
-   store directory is named differently from its domain, and `--persona` to set the first
-   sentence of both answer prompts. If a store named `general` exists, it is mounted next to
-   the domain's store.
+   `--mcp-python` is a Python interpreter that can import `agentic_rag`. Use
+   `--store-map ops=ops-wiki` when a store is named differently from its domain. If a store
+   named `general` exists, it is mounted next to the domain's store.
+   `python3 scripts/eval/compare.py` with the same options does the same from a checkout
+   without installing `dms`.
 3. Read the summary printed at the end. Per system it shows `mean_score` (share of key facts
    stated), `contradictions`, `mean_cost_usd`, `mean_input_tokens`, `mean_seconds`,
    `mean_turns` and `not_found`. `results.json` holds every answer and grade.
@@ -225,7 +225,7 @@ full comparison is pending.
 - The pins store has `/_pinned.md`. Mount it with `:read_only:/_pinned.md` so every session
   starts with the rules.
 - Your sessions answer questions from the stores as well as or better than they did with
-  agentic-rag, measured with `compare.py` on your own questions.
+  agentic-rag, measured with `dms eval --systems dms,rag` on your own questions.
 
 When everything is in place, point your agents' mounts at the new stores and keep importing
 new sessions with `dms nightly`, as described in [Running dreams](05-running-dreams.md).
