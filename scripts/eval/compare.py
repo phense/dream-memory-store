@@ -71,7 +71,9 @@ def run_claude(system: str, message: str, model: str, extra: list[str], cwd: Pat
         return {"ok": False, "answer": "", "error": (proc.stderr or proc.stdout)[-400:],
                 "seconds": seconds}
     usage = data.get("usage") or {}
-    return {"ok": not data.get("is_error"), "answer": data.get("result") or "",
+    failed = bool(data.get("is_error"))
+    return {"ok": not failed, "answer": data.get("result") or "",
+            "error": (data.get("result") or "")[:300] if failed else None,
             "cost_usd": data.get("total_cost_usd") or 0.0, "turns": data.get("num_turns"),
             "input_tokens": usage.get("input_tokens", 0)
             + usage.get("cache_read_input_tokens", 0) + usage.get("cache_creation_input_tokens", 0),
@@ -123,11 +125,20 @@ def main() -> int:
     p.add_argument("--model", default="sonnet")
     p.add_argument("--parallel", type=int, default=3)
     p.add_argument("--out", required=True)
+    p.add_argument("--resume", help="earlier results file: keep its graded answers and rerun"
+                                    " only failed or ungraded ones")
     args = p.parse_args()
     questions = json.loads(Path(args.questions).read_text())
     root = Path(args.stores_root)
     mapping = dict(kv.split("=", 1) for kv in args.store_map.split(",") if "=" in kv)
     jobs = [(q, s, r) for q in questions for s in args.systems.split(",") for r in range(args.runs)]
+    kept: dict = {}
+    if args.resume:
+        for r in json.loads(Path(args.resume).read_text())["results"]:
+            if r.get("ok") and "facts_total" in (r.get("grade") or {}):
+                kept[(r["id"], r["system"], r["run"])] = r
+        jobs = [j for j in jobs if (j[0]["id"], j[1], j[2]) not in kept]
+        print(f"resume: {len(kept)} kept, {len(jobs)} to run", flush=True)
 
     def one(job):
         q, system, run = job
@@ -148,7 +159,10 @@ def main() -> int:
         return {"id": q["id"], "domain": q["domain"], "system": system, "run": run, **res}
 
     with ThreadPoolExecutor(max_workers=args.parallel) as pool:
-        results = list(pool.map(one, jobs))
+        fresh = list(pool.map(one, jobs))
+    order = {(q["id"], s, r): n for n, (q, s, r) in enumerate(
+        (q, s, r) for q in questions for s in args.systems.split(",") for r in range(args.runs))}
+    results = sorted([*kept.values(), *fresh], key=lambda r: order[(r["id"], r["system"], r["run"])])
     summary = {}
     for system in args.systems.split(","):
         rows = [r for r in results if r["system"] == system]
