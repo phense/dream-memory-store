@@ -108,9 +108,9 @@ cannot change them. The organizer gets no access to the inputs at all.
 Claude Code's `--bare` mode would switch off even more, but it also disables the OAuth
 login, so `dms` does not use it.
 
-Refused tool calls are counted in the dream's `usage.permission_denials`. A few are normal:
-an agent that tries a path outside the store gets refused and tries again with the right
-one.
+Refused tool calls are counted in the dream's `usage.permission_denials`, and
+`report.denials` names the agent, tool and input of each (up to 100). A few are normal: an
+agent that tries a path outside the store gets refused and tries again with the right one.
 
 Two limits remain. The agents run under your user account, so these rules are Claude Code
 permission rules and file modes, not a container or a separate user. And a transcript can

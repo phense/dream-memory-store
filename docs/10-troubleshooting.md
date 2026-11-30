@@ -109,14 +109,41 @@ prefix, which made this rare. A few denials are harmless: the agent gets a refus
 again with the right path. Claude Code refused the call, so no file outside the store was
 changed.
 
-**Check this first.** Look at the refused paths in the agent logs:
+**Check this first.** Read the refused calls in the dream's report:
+
+```bash
+dms dream get <dream id> | jq -c '.report.denials[]'
+```
+
+Each line names the agent (`analyzer-<NNN>-<session>` or `organizer-<label>`), the tool and
+the first 300 characters of its input. The report lists at most 100; the count in
+`usage.permission_denials` is always complete. Dreams that ran before the report had this
+field keep the details only in the agent logs:
 
 ```bash
 cd "$DMS_HOME/records/<dream id>/logs"
 for f in *.json; do jq -r .stdout "$f" | jq -c --arg f "$f" '{f: $f, d: .permission_denials}' 2>/dev/null; done
 ```
 
-Each line names a log file and the tool calls that were refused, with their input.
+**Causes not yet confirmed.** Real dreams have reported 2 to 7 denials each, but the logs at
+hand when this entry was written showed none, so the cause of those is still open. The
+candidates, in the order to rule them out:
+
+- A path without the store's directory, as above.
+- A read outside the allowed folders: a Glob or Grep on the parent folder `DMS_HOME/memory/`
+  or on another store, for example to look for related files. Reads inside the store and the
+  analyzer's own inputs folder are allowed.
+- A write into the read-only inputs folder, for example a note next to the transcript.
+- An organizer that tries to open a transcript: organizers get no access to the inputs.
+
+`report.denials` tells which of these it was. None of them calls for wider rules: each one is
+refused as intended. If one pattern shows up in many dreams, open an issue with the
+`report.denials` lines (remove anything private first) so the task messages can steer the
+agents away from it.
+
+A data directory given as a relative path (`dms --home ./data`) or through a symlink is
+resolved to its absolute, real path before use, so the paths in the task messages always
+match the allow rules, and git works with a relative `--home`.
 
 **Fix.**
 

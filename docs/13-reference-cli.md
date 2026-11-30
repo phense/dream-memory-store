@@ -33,7 +33,7 @@ argument accepts the `sesn_…` id or the id the source tool gave the session.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--home HOME` | `$DMS_HOME`, else `~/.local/share/dream-memory-store` | Data directory. Put it before the command: `dms --home /path store list`. The directory is created on first use. |
+| `--home HOME` | `$DMS_HOME`, else `~/.local/share/dream-memory-store` | Data directory. Put it before the command: `dms --home /path store list`. The directory is created on first use. A relative path or one through a symlink is resolved to the absolute, real path. |
 
 ## store
 

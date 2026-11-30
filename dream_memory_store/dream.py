@@ -80,6 +80,19 @@ def organizer_preferences(instructions: str) -> str:
     )
 
 
+MAX_REPORTED_DENIALS = 100
+
+
+def record_denials(report: dict, agent: str, res: AgentResult) -> None:
+    """Name each refused tool call in ``report.denials`` (agent, tool, input), so a dream
+    with ``usage.permission_denials`` above 0 shows what was refused without its logs."""
+    listed = report.setdefault("denials", [])
+    for d in getattr(res, "denials", None) or []:
+        if len(listed) >= MAX_REPORTED_DENIALS:
+            return
+        listed.append({"agent": agent, "tool": d.get("tool"), "input": d.get("input")})
+
+
 def fill(template: str, **values: str) -> str:
     for key, value in values.items():
         template = template.replace("{" + key + "}", value)
@@ -410,7 +423,7 @@ class Dreams:
         session_ids = next(i for i in dream["inputs"] if i["type"] == "sessions")["session_ids"]
         report: dict = {"inputs_expected": len(session_ids), "inputs_processed": 0,
                         "failures": [], "organized": False, "index_entries": None,
-                        "changes": [], "groups": [], "organizer_passes": []}
+                        "changes": [], "groups": [], "organizer_passes": [], "denials": []}
         output = None
         was_protected = False
         try:
@@ -457,6 +470,7 @@ class Dreams:
                                               inputs_dir, opts, records, usage)
                 notes = []
                 for path, res in results:
+                    record_denials(report, f"analyzer-{path.stem}", res)
                     if res.ok:
                         report["inputs_processed"] += 1
                         summary = (extract_json_object(res.text) or {}).get("summary", "")
@@ -613,6 +627,7 @@ class Dreams:
                           log_path=records / "logs" / f"organizer-{label}.json",
                           register_pid=self._register_pid)
         usage.add(res)
+        record_denials(report, f"organizer-{label}", res)
         result = extract_json_object(res.text) or {}
         notes = [str(c).strip()[:300] for c in (result.get("changes") or [])][:60]
         if not res.ok:
