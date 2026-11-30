@@ -1,0 +1,32 @@
+[project]
+name = "dream-memory-store"
+version = "0.1.0"
+description = "Local memory stores with dreaming, modelled on Claude Managed Agents memory stores and Dreams"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE", "dream_memory_store/prompts/LICENSE-*"]
+authors = [{ name = "Peter Hense" }]
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.urls]
+Repository = "https://github.com/phense/dream-memory-store"
+
+[project.scripts]
+dms = "dream_memory_store.cli:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["dream_memory_store*"]
+
+[tool.setuptools.package-data]
+dream_memory_store = ["prompts/*.md", "prompts/LICENSE-*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

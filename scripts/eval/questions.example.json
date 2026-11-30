@@ -1,0 +1,20 @@
+[
+ {
+  "id": "ex-1",
+  "domain": "general",
+  "question": "Which database does the reporting service use, and since when?",
+  "facts": [
+   "PostgreSQL 16",
+   "since the migration on 2026-03-02"
+  ]
+ },
+ {
+  "id": "ex-2",
+  "domain": "general",
+  "question": "How do we roll back a failed deployment of the web app?",
+  "facts": [
+   "redeploy the previous release tag",
+   "clear the CDN cache afterwards"
+  ]
+ }
+]

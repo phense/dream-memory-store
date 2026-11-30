@@ -1,0 +1,258 @@
+---
+id: C-060
+title: Giving your agents the memory
+type: task
+doc_id: dms-docs
+readers: [R1]
+status: drafted
+version: 0.1.0
+depends_on: [C-050]
+assets: []
+last_reviewed: unreviewed
+summary: Mount a memory store in Claude Code with a SessionStart hook and permission rules, commit what sessions write, and give Codex or Antigravity the same mount note.
+---
+
+# Giving your agents the memory
+
+## Goal
+
+Every new agent session knows where the `team-wiki` store is, reads its `_index.md` first,
+and either leaves the store alone (`read_only`) or has what it writes recorded as versions
+and a git commit (`read_write`).
+
+In Claude Managed Agents, attaching a store to a session mounts it as a directory and adds a
+short note about it to the system prompt
+([upstream memory docs](https://platform.claude.com/docs/en/managed-agents/memory)).
+Dream-Memory-Store does the same with files on your machine: the store already is a
+directory under `DMS_HOME/memory/<slug>/`, and `dms` produces the mount note that tells the
+agent about it.
+
+## Before you start
+
+- A store with content, for example the result of [Running dreams](05-running-dreams.md).
+  `dms store list` shows its name, slug and `mount_path`.
+- Decide on the access for each store:
+  - `read_only`: the agent reads; only dreams change the store. This is the default.
+  - `read_write`: the agent may also write into the directory, and those writes become
+    versions attributed to the session.
+- `dms` must be on the `PATH` that Claude Code hooks see. If you installed it into a virtual
+  environment, use the absolute path to the `dms` executable in the hook commands below.
+- If your data directory is not the default `~/.local/share/dream-memory-store`, add
+  `--home <dir>` to every `dms` command in a hook, or make sure `DMS_HOME` is set in the
+  environment Claude Code starts from.
+
+### How a mount is written
+
+Each `--store` argument has the form `store[:access[:preload-path]]`:
+
+| Argument | Meaning |
+|---|---|
+| `team-wiki` | `read_only`, nothing preloaded |
+| `team-wiki:read_write` | the session may write into the store |
+| `team-wiki:read_only:/_pinned.md` | read-only, and the text of `/_pinned.md` goes into the mount note |
+
+`store` can be the store's name, slug or `memstore_…` id. An empty access means `read_only`;
+any value other than `read_only` or `read_write` stops the command with an error. You can
+repeat `--store` up to
+8 times; with a ninth store the command fails with `at most 8 memory stores per session`.
+
+### What the mount note contains
+
+The mount note opens with one paragraph that tells the agent to read the stores with its file
+tools, to start with each store's `_index.md`, and to re-check dated facts before acting on
+them. Then it lists each store with its name, absolute mount path, access, and description.
+A `read_only` store gets the line "Do not write to this directory; changes reach it only
+through dreaming."
+
+The third part of a mount argument names a preload file. Its text is placed in the mount
+note under **Instructions**, so every session starts with it without opening a file. The
+usual choice is a short `_pinned.md` with rules that must never be missed. A missing preload
+file is skipped without an error. The instructions are capped at 4,096 characters, as in
+Managed Agents; longer text is cut and ends with `[... cut at 4,096 characters ...]`.
+Keep `_pinned.md` short, because it costs context in every session.
+
+To see the note exactly as an agent will see it, run:
+
+```bash
+dms mount-note --store team-wiki:read_only:/_pinned.md
+```
+
+## Steps
+
+### Claude Code: add the mount note at session start
+
+1. Print the hook output once to check that it works:
+
+   ```bash
+   dms hook claude-session-start --store team-wiki:read_only:/_pinned.md
+   ```
+
+   You see one line of JSON that starts with
+   `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "Memory stores are mounted`.
+2. Open the Claude Code settings file you want to use: `~/.claude/settings.json` for every
+   project, or `.claude/settings.json` inside one project.
+3. Add the command as a `SessionStart` hook under `hooks`:
+
+   ```json
+   {
+     "hooks": {
+       "SessionStart": [
+         {
+           "hooks": [
+             {
+               "type": "command",
+               "command": "dms hook claude-session-start --store team-wiki:read_only:/_pinned.md"
+             }
+           ]
+         }
+       ]
+     }
+   }
+   ```
+
+4. Save the file.
+
+A new Claude Code session now starts with the mount note in its context. The agent knows the
+path but may still ask before reading it; the next block gives it read access.
+
+### Claude Code: allow reading and block writing
+
+1. Generate the permission rules for the same mounts:
+
+   ```bash
+   dms hook claude-permissions --store team-wiki:read_only
+   ```
+
+   The output looks like this, with your own data directory in the paths:
+
+   ```json
+   {
+    "permissions": {
+     "additionalDirectories": [
+      "/home/you/.local/share/dream-memory-store/memory/team-wiki"
+     ],
+     "allow": [
+      "Read(//home/you/.local/share/dream-memory-store/memory/team-wiki/**)"
+     ],
+     "deny": [
+      "Edit(//home/you/.local/share/dream-memory-store/memory/team-wiki/**)",
+      "Write(//home/you/.local/share/dream-memory-store/memory/team-wiki/**)"
+     ]
+    }
+   }
+   ```
+
+2. Merge the three lists into the `permissions` key of the same settings file. Keep any
+   rules that are already there.
+3. Save the file and start a new Claude Code session.
+
+The `Read` rule also covers Glob and Grep, so the agent can search the store without asking.
+The double slash marks an absolute path in Claude Code permission rules. A `read_only` mount
+gets the two `deny` rules; a `read_write` mount gets none and no write rule either, so writes
+into it follow your usual edit permissions.
+
+### Claude Code: record what a session writes
+
+Use this block only for `read_write` mounts.
+
+1. Change the access in the `SessionStart` hook to `team-wiki:read_write`, and regenerate
+   the permission rules with `dms hook claude-permissions --store team-wiki:read_write`.
+2. Add a `Stop` hook that runs `claude-commit` for the same mounts. A complete settings file
+   then looks like this:
+
+   ```json
+   {
+     "permissions": {
+       "additionalDirectories": [
+         "/home/you/.local/share/dream-memory-store/memory/team-wiki"
+       ],
+       "allow": [
+         "Read(//home/you/.local/share/dream-memory-store/memory/team-wiki/**)"
+       ],
+       "deny": []
+     },
+     "hooks": {
+       "SessionStart": [
+         {
+           "hooks": [
+             {
+               "type": "command",
+               "command": "dms hook claude-session-start --store team-wiki:read_write:/_pinned.md"
+             }
+           ]
+         }
+       ],
+       "Stop": [
+         {
+           "hooks": [
+             {
+               "type": "command",
+               "command": "dms hook claude-commit --store team-wiki:read_write"
+             }
+           ]
+         }
+       ]
+     }
+   }
+   ```
+
+3. Make sure the store's directory is writable:
+
+   ```bash
+   dms store protect team-wiki --writable
+   ```
+
+   The output ends with `"protected": false`.
+
+Claude Code passes the session id to the hook on standard input. `claude-commit` records
+every file the session created, changed, moved or deleted as versions with the actor
+`session:<session id>`, and makes one git commit per store. `read_only` mounts in the same
+command are skipped. When nothing changed, nothing is committed. `Stop` runs after each
+answer, so a long session produces one commit per answer that wrote something. If you prefer
+one commit at the end, register the same command under `SessionEnd` instead, or under both.
+
+A dream, including the nightly one, leaves a writable store writable, so a `read_write`
+mount keeps working after it.
+
+### Codex and Antigravity: put the note in the instruction file
+
+These agents have no SessionStart hook that `dms` writes for, so the mount note goes into the
+instruction file they read, as plain text.
+
+1. Change to the project directory whose `AGENTS.md` the agent reads.
+2. Append the note:
+
+   ```bash
+   dms mount-note --store team-wiki:read_only:/_pinned.md >> AGENTS.md
+   ```
+
+3. For a `read_only` mount, protect the directory, because no permission rule stops these
+   agents from writing:
+
+   ```bash
+   dms store protect team-wiki
+   ```
+
+4. For a `read_write` mount, record what the agent wrote after the session:
+
+   ```bash
+   dms store sync team-wiki --actor codex
+   ```
+
+The text in `AGENTS.md` is a copy. Repeat step 2 (after removing the old note) when you
+change `_pinned.md`, the store description, or the data directory.
+
+## Check that it worked
+
+- In Claude Code, start a new session and ask "Which memory stores do you have?" The answer
+  names `team-wiki` and its path. Ask a question the store answers; the agent reads
+  `_index.md` and then the linked files.
+- With a `read_only` mount, ask the agent to add a line to a file in the store. Claude Code
+  refuses because of the deny rule.
+- With a `read_write` mount, let the agent write one file, wait for its answer to finish,
+  then run `dms store log team-wiki --limit 1`. The newest entry has the actor
+  `session:<id>`.
+
+If the session starts without the note, or writes are refused where you expected them to
+work, see [Troubleshooting](10-troubleshooting.md). History and rollback of what sessions
+wrote are covered in [History, rollback and redaction](07-history-and-recovery.md).

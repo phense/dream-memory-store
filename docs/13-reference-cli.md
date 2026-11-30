@@ -1,0 +1,262 @@
+---
+id: C-130
+title: CLI reference
+type: reference
+doc_id: dms-docs
+readers: [R1, R2]
+status: drafted
+version: 0.1.0
+depends_on: []
+assets: []
+last_reviewed: unreviewed
+summary: Every dms command, subcommand, argument, option, default and choice, with output, exit codes and the mount specification.
+---
+
+# CLI reference
+
+## Overview
+
+`dms` is the command line of Dream-Memory-Store. `pip install -e .` installs it as a console
+script; without installing, `python3 -m dream_memory_store` from the repository root does the
+same. Every command prints JSON on standard output unless the table says otherwise. Progress
+lines of a running dream go to standard error.
+
+```text
+dms [--home HOME] {store,git,memory,version,session,dream,mount-note,hook,search,nightly} ...
+```
+
+A store argument (`<store>`) accepts the store's id (`memstore_…`), its slug or its name. A
+reference that matches more than one store fails with `ambiguous store reference`. A session
+argument accepts the `sesn_…` id or the id the source tool gave the session.
+
+## Global option
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--home HOME` | `$DMS_HOME`, else `~/.local/share/dream-memory-store` | Data directory. Put it before the command: `dms --home /path store list`. The directory is created on first use. |
+
+## store
+
+Memory stores.
+
+| Command | Arguments and options | Default | What it does and prints |
+|---|---|---|---|
+| `dms store create <name>` | `--description TEXT` | `""` | Creates a store, its directory under `memory/<slug>/` and its git repository. The slug is the name lowercased, each run of other characters made one hyphen; a taken slug gets `-2`, `-3` … Prints the store. |
+| `dms store list` | `--all` | off | Lists stores in creation order. Without `--all`, archived stores are left out. |
+| `dms store get <store>` | | | Prints the store, with `mount_path` and `memory_count`. |
+| `dms store archive <store>` | | | Sets `archived_at` and protects the directory. One-way: there is no unarchive. Prints the store. |
+| `dms store delete <store>` | `--yes` | off | Removes the directory, the git repository and every memory, version and change record of the store. Without `--yes` it stops with `deleting a store removes its memories and versions; add --yes`. Prints `{"deleted": "<store>"}`. |
+| `dms store sync <store>` | `--actor ACTOR` | `manual` | Records what was written directly in the directory as versions and one commit. Prints `{"created", "modified", "renamed", "deleted"}` path lists. |
+| `dms store protect <store>` | `--writable` | off | Sets the directory read-only (files `0444`, directories `0555`). `--writable` lifts the protection (`0644`, `0755`). Prints `{"store", "protected"}`. |
+| `dms store export <store> <dir>` | | | Copies the store's files into `<dir>`. No records, no git. Prints `{"exported_to": "<dir>"}`. |
+| `dms store import <store> <dir>` | | | Copies every file under `<dir>` into the store, overwriting files at the same path, then syncs with actor `import`. Prints the sync result. Refused for an archived store. |
+| `dms store clone <store> <name>` | | | Creates a new store with a copy of the files and the full git history. The new store's metadata carries `cloned_from`. The copy is recorded with actor `clone`. Prints the new store. |
+| `dms store log <store>` | `--limit N` | `20` | The newest commits of the store's git history: `commit`, `actor`, `date`, `subject`, `refs`, `stat`. |
+| `dms store git-rebuild <store>` | | | Recreates the git history from the recorded versions. Prints `{"store", "commits", "head"}`. |
+
+## git
+
+| Command | Arguments | What it does |
+|---|---|---|
+| `dms git <store> [args ...]` | Everything after the store is passed to git; a leading `--` is dropped. | Runs git on the store's repository with the store's directory as work tree, for example `dms git team-wiki log -p`. Prints git's output as is and exits with git's exit code. Hooks, global and system git configuration are ignored. |
+
+## memory
+
+Memories in a store. Writes from these commands are recorded with actor `cli`.
+
+| Command | Arguments and options | Default | What it does and prints |
+|---|---|---|---|
+| `dms memory list <store>` | `--prefix PREFIX` | `/` | Memories whose path starts with the prefix. The prefix must end with `/` and matches whole path segments: `/notes/` finds `/notes/todo.md`, not `/notes-archive/todo.md`. |
+| | `--depth N` | `0` | `0` lists the whole subtree, `1` only the immediate children; subdirectories then appear as `{"type": "directory", "path": …}`. Other values fail. |
+| `dms memory get <store>` | `--id ID` or `--path PATH` | | Prints the memory with its `content`. `--id` wins when both are given. |
+| `dms memory create <store> <path>` | `--content TEXT`, `--file FILE` | empty content | Creates a memory. Fails with `conflict` if a memory already exists at the path. `--file` wins over `--content`. |
+| `dms memory update <store> <id>` | `--content TEXT`, `--file FILE` | content unchanged | New content. `--file` wins over `--content`. |
+| | `--path NEW_PATH` | path unchanged | Moves the memory; the operation is recorded as `renamed`. |
+| | `--precondition SHA256` | none | The `content_sha256` the memory must still have; on mismatch the update fails with `precondition_failed`. |
+| `dms memory delete <store> <id>` | | | Deletes the memory. Its versions stay. Prints `{"deleted": "<id>"}`. |
+
+A memory path is absolute inside the store and uses `/`. Empty segments, `.` and `..` are
+refused; a missing leading `/` is added.
+
+## version
+
+Memory versions.
+
+| Command | Arguments and options | Default | What it does and prints |
+|---|---|---|---|
+| `dms version list <store>` | `--memory ID` | all memories | Versions newest first, without content: `id`, `memory_id`, `path`, `operation`, `content_sha256`, `size`, `actor`, `created_at`, `redacted_at`. |
+| | `--limit N` | `50` | Maximum number of versions. |
+| `dms version get <store> <version>` | | | One version with its `content`. |
+| `dms version redact <store> <version>` | | | Sets `content` to null and `redacted_at`, keeps every other field, and rebuilds the git history so the text leaves git as well. The newest version of a live memory cannot be redacted: update or delete the memory first. |
+| `dms version prune <store>` | `--days N` | `30` | Deletes versions older than N days, keeping the 3 newest versions of every memory. Prints `{"pruned": <count>}`. The git history is not changed; `dms store git-rebuild` afterwards rebuilds it from the remaining versions. |
+
+`operation` is one of `created`, `modified`, `renamed`, `deleted`.
+
+## session
+
+Session transcripts.
+
+| Command | Arguments and options | Default | What it does and prints |
+|---|---|---|---|
+| `dms session import <source> [refs ...]` | `source`: one of the sources below | | Imports sessions of one source. Without `refs`, the source's discovery finds the files; sources without discovery need `refs`. A session imported before is updated in place when its text changed. Prints `{"counts": {"created", "updated", "unchanged", "skipped", "failed"}, "sessions": [ids created or updated], "errors": [at most 20]}`. |
+| | `--since WHEN` | none | Only files changed since `WHEN`. Applies to discovery only, not to explicit `refs`. |
+| | `--project TEXT` | none | Only sessions whose project path contains `TEXT` (a `*` in it is ignored); others count as `skipped`. |
+| `dms session list` | `--source NAME` | all | Sessions of one source. |
+| | `--project PATTERN` | all | Matches any part of the project path; `*` stands for any text in between. |
+| | `--since WHEN` | none | Only sessions imported since `WHEN` (the import time, not the session's own date). |
+| | `--limit N` | no limit | Maximum number of sessions. |
+| | `--ids` | off | Print one id per line instead of JSON. |
+| `dms session show <session>` | | | Prints the rendered transcript as plain text. |
+| `dms session sources` | | | Prints each source name with its description. |
+
+Sessions are ordered by `created_at`, then title, then id. The JSON list carries `id`,
+`source`, `title`, `project`, `created_at`, `size`.
+
+### Sources
+
+| Source | Discovery (no `refs`) | `refs` |
+|---|---|---|
+| `claude-code` | `~/.claude/projects/*/*.jsonl` | session `.jsonl` files |
+| `codex` | `~/.codex/sessions/**/rollout-*.jsonl` | rollout `.jsonl` files |
+| `agy` | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript_full.jsonl` | `transcript_full.jsonl` files |
+| `chatgpt` | none | `conversations.json` or the export `.zip` |
+| `claude-ai` | none | `conversations.json` or the export `.zip` |
+| `text` | none | `.md`, `.txt`, `.log` or `.markdown` files, or a directory searched recursively; one file is one session |
+| `agentic-rag-spool` | none | the uploader's `spool.sqlite` |
+| `agentic-rag-docs` | none | `<documents>.jsonl`, optionally `?domain=<d>&chunk_kb=<n>` (default `chunk_kb` 48) |
+
+### Time values
+
+`--since` takes a duration back from now (`30m`, `24h`, `7d`: minutes, hours, days) or an ISO
+8601 time. A time without a zone is read as UTC.
+
+## dream
+
+Dreams.
+
+| Command | Arguments and options | Default | What it does and prints |
+|---|---|---|---|
+| `dms dream create` | `--store STORE` | required | The input store. Must not be archived. |
+| | `--sessions IDS` | none | Comma-separated session ids. |
+| | `--sessions-file FILE` | none | File with session ids separated by whitespace, usually one per line. Combined with `--sessions`; together 1 to 100 ids. |
+| | `--model MODEL` | `$DMS_MODEL`, else `sonnet` | Model alias or id for all dreaming agents. `sonnet` resolves to the newest Sonnet at run time. |
+| | `--organizer-model MODEL` | same as `--model` | Model for the organizer only. |
+| | `--instructions TEXT` | `""` | Preferences passed to the analyzers and the organizer. |
+| | `--in-place` | off | Update the input store directly, after a snapshot to `records/<dream>/store-before/`. Without it the dream writes a new store. |
+| | `--output-name NAME` | `<input name> dream <YYYY-MM-DD> <last 6 characters of the dream id>` | Name of the new output store. Ignored with `--in-place`. |
+| | `--group-size N` | `20` | Analyzers per group; a group finishes before the next starts. |
+| | `--parallel N` | `$DMS_PARALLEL`, else `4` | Analyzers running at the same time within a group. |
+| | `--organize-every N` | `0` | Run a scoped organizer pass once N memories have changed since the last pass; `0` organizes only at the end. |
+| | `--timeout SECONDS` | `1800` | Time limit per analyzer. The organizer gets twice as long. |
+| | `--no-limit-wait` | off | On a Claude usage limit, fail the agent at once instead of waiting for the reset and retrying. |
+| | `--wait` | off | Run the dream now and print the finished dream. |
+| | `--detach` | off | Start the dream in a background process; the printed dream gains a `log` path, `records/<dream>.log`. |
+| `dms dream run <dream>` | | | Runs a `pending` dream in the foreground and prints the finished dream. |
+| `dms dream get <dream>` | | | Prints the dream. |
+| `dms dream list` | `--all` | off | Dreams newest first. Without `--all`, archived dreams are left out. |
+| | `--limit N` | `20` | Maximum number of dreams; values above 100 count as 100. |
+| `dms dream cancel <dream>` | | | Moves a `pending` or `running` dream to `canceled` and stops its process. Canceling a canceled dream changes nothing; a `completed` or `failed` dream cannot be canceled. |
+| `dms dream archive <dream>` | | | Sets `archived_at` on a `completed`, `failed` or `canceled` dream. The output store is not touched. |
+
+`--wait` and `--detach` exclude each other. With neither, `dms dream create` only records the
+dream as `pending`; start it with `dms dream run <dream>`.
+
+A dream's `status` moves `pending` → `running` → `completed`, `failed` or `canceled`.
+`--wait` and `dms dream run` exit with code 0 only for `completed`, otherwise with 1; the
+output's `status` and `error` say why.
+
+| `error.type` | When |
+|---|---|
+| `inputs_not_processed` | At least one analyzer failed or timed out; `report.failures` names the inputs. |
+| `organizer_failed` | The final organizer pass did not finish. |
+| `internal_error` | Any other exception during the run; `message` names it. |
+
+## mount-note
+
+| Command | Options | What it does |
+|---|---|---|
+| `dms mount-note` | `--store SPEC`, required, repeatable, at most 8 | Prints the plain-text note that tells an agent where its stores are, with access and instructions. |
+
+## hook
+
+| Command | Arguments and options | What it does |
+|---|---|---|
+| `dms hook <kind>` | `kind`: `claude-session-start`, `claude-permissions` or `claude-commit`; `--store SPEC`, required, repeatable | See below. |
+
+| Kind | Use as | Prints |
+|---|---|---|
+| `claude-session-start` | Claude Code `SessionStart` hook | `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<mount note>"}}` |
+| `claude-permissions` | One-time settings snippet for `settings.json` | `{"permissions": {"additionalDirectories": [...], "allow": ["Read(/<path>/**)", ...], "deny": [...]}}`; `deny` holds `Edit` and `Write` rules for `read_only` stores. |
+| `claude-commit` | Claude Code `Stop` or `SessionEnd` hook | Reads the hook event from standard input, syncs every `read_write` store with actor `session:<session_id>`, prints `{"suppressOutput": true}`. `read_only` stores are left alone. |
+
+### Mount specification
+
+`--store` of `mount-note` and `hook` takes `store[:access[:preload-path]]`:
+
+| Part | Values | Default |
+|---|---|---|
+| `store` | id, slug or name | required |
+| `access` | `read_only` or `read_write` | `read_only` (also when empty, as in `team-wiki::/_pinned.md`); any other value is an error |
+| `preload-path` | a file in the store, for example `/_pinned.md` | none |
+
+The text of the preload file becomes the mount's instructions. Instructions longer than 4,096
+characters are cut and end with `[... cut at 4,096 characters ...]`.
+
+## search
+
+| Command | Arguments and options | Default | What it does |
+|---|---|---|---|
+| `dms search <store> <query>` | `--limit N` | `10` | Ranks the store's `.md` files for a person: each query word longer than two characters scores one point per occurrence in the file and five if it appears in the file name. Prints `[{"path", "score"}]`, highest first. Agents use their own Grep instead. |
+
+## nightly
+
+Imports new sessions and dreams over them in place.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--store STORE` | required | The store to update in place. |
+| `--source LIST` | `claude-code,codex,agy` | Comma-separated sources. Each must support discovery. |
+| `--project TEXT` | none | Only sessions whose project path contains `TEXT`. |
+| `--since WHEN` | last successful run, else 24 hours ago | Start of the window. |
+| `--model MODEL` | `$DMS_MODEL`, else `sonnet` | Model for every agent, organizer included. |
+| `--instructions TEXT` | `""` | Dream preferences. |
+| `--organize-every N` | `0` | As in `dms dream create`. |
+| `--parallel N` | `$DMS_PARALLEL`, else `4` | As in `dms dream create`. |
+
+Group size (20) and agent timeout (1800 seconds) keep their defaults. New and changed
+sessions are dreamed over in batches of at most 100. The start time of a run is saved in
+`<DMS_HOME>/nightly-<slug>.json` only when every dream completed, so a failed night keeps its
+window for the next run. Prints `{"since", "sessions", "dreams": [{"id", "status", "usage",
+"error"}]}`.
+
+## Errors and exit codes
+
+| Exit code | When |
+|---|---|
+| `0` | Success. `dms dream create` without `--wait` returns 0 once the dream is recorded or started, whatever its later outcome. |
+| `1` | `dms dream create --wait`, `dms dream run` or `dms nightly`: a dream did not complete. `dms store delete` without `--yes`. |
+| `2` | A refused request, printed on standard error as `{"error": {"type": …, "message": …}}`. Invalid command-line arguments also exit with 2, with argparse's usage message instead of JSON. |
+| git's code | `dms git`. |
+
+| `error.type` | Meaning |
+|---|---|
+| `invalid_request` | Invalid path, prefix, depth, name, ambiguous store reference, archived store, or redaction of a live head. |
+| `not_found` | Store, memory or version not found. |
+| `conflict` | A memory already exists at the path. |
+| `precondition_failed` | `--precondition` does not match the memory's `content_sha256`. |
+| `memory_limit_exceeded` | The write would take the store over 10,000 memories. |
+| `KeyError` | Unknown session, dream or source. |
+| `ValueError` | Dream rule broken: session count, archived input store, wrong status for run, cancel or archive; a source without discovery and no `refs`; an access other than `read_only` or `read_write`, or more than 8 stores, in `--store`. |
+
+## Limits and defaults
+
+| Limit | Value |
+|---|---|
+| Memories per store | 10,000 |
+| Sessions per dream | 1 to 100 |
+| Stores per mount note or hook | 8 |
+| Mount instructions | 4,096 characters |
+| `dms dream list --limit` | 100 |
+
+Environment variables (`DMS_HOME`, `DMS_MODEL`, `DMS_PARALLEL` and those of the agent runner)
+are listed in [Data layout and Python API reference](14-reference-data-and-python-api.md#environment-variables).

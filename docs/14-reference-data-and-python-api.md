@@ -1,0 +1,413 @@
+---
+id: C-140
+title: Data layout and Python API reference
+type: reference
+doc_id: dms-docs
+readers: [R2]
+status: drafted
+version: 0.1.0
+depends_on: [C-110]
+assets: []
+last_reviewed: unreviewed
+summary: The DMS_HOME files, the SQLite schema, id formats, environment variables, transcript limits and the public classes and methods of the Python package.
+---
+
+# Data layout and Python API reference
+
+## Overview
+
+Everything Dream-Memory-Store keeps lives in one data directory, `DMS_HOME`. This chapter
+lists its files, the SQLite tables, the id formats, the environment variables and the public
+Python API of the `dream_memory_store` package. The command line is in
+[CLI reference](13-reference-cli.md); how the parts work together is in
+[Architecture](11-architecture.md).
+
+## DMS_HOME layout
+
+`DMS_HOME` defaults to `~/.local/share/dream-memory-store`. `dms --home` or the `DMS_HOME`
+variable change it. The directories are created on first use.
+
+| Path | Mode | Content |
+|---|---|---|
+| `dms.sqlite` | | Records of stores, memories, versions, changes, sessions and dreams. WAL mode, so `dms.sqlite-wal` and `dms.sqlite-shm` sit next to it while it is open. |
+| `memory/<slug>/` | `0755` / `0644` writable, `0555` / `0444` protected | One directory per store: the mount the agents read and write. |
+| `sessions/` | `0700` | One rendered transcript per session. |
+| `sessions/<sesn-id>.txt` | `0600` | The transcript in plain-text format. |
+| `records/` | `0700` | Per-dream working files. |
+| `records/<dream-id>/inputs/<NNN>-<sesn-id>.txt` | `0400`, directory `0500` | Read-only copies of the dream's input transcripts, numbered from `001`. |
+| `records/<dream-id>/logs/analyzer-<NNN>-<sesn-id>.json` | `0600` | Each analyzer's command (message replaced by `<message>`), message, exit code, standard output and the last 4,000 characters of standard error. |
+| `records/<dream-id>/logs/organizer-<label>.json` | `0600` | The same for each organizer pass; `<label>` is `final` or `scoped<group>`. |
+| `records/<dream-id>/store-before/` | | Snapshot of the store before an in-place dream. Not part of the git history. |
+| `records/<dream-id>/report.json` | | `{"report": …, "usage": …}` at the end of the run. |
+| `records/<dream-id>.log` | | Output of a dream started with `--detach`. |
+| `git/<slug>.git` | `git/` is `0700` | The store's git repository; its work tree is `memory/<slug>/`. During a rebuild `<slug>.git.rebuild` and `<slug>.git.old` exist briefly. |
+| `locks/<memstore-id>.lock` | | File locked with `flock` while a store is written. |
+| `nightly-<slug>.json` | | `{"last_run": "<ISO time>"}` of the last fully completed `dms nightly`. |
+
+Outside `DMS_HOME`, the agent runner reads `~/.config/dream-memory-store/claude-oauth-token`
+if it exists (see [Environment variables](#environment-variables)).
+
+### Files inside a store
+
+| File | Meaning |
+|---|---|
+| `_index.md` | The table of contents agents read first. The organizer keeps it complete; entries are lines starting with `[[`. |
+| `_pinned.md` | Optional small file whose text a mount can preload into its instructions. |
+| `*.md` | Memories: small linked Markdown files. |
+| `.<name>.dms-tmp` | Temporary file of an API write, renamed into place at once; excluded from git. |
+
+A file whose whole text is `MOVED TO [[<slug>]]` is a stub the organizer leaves after a merge
+or rename. The dream deletes stubs after the final organizer pass.
+
+## Identifiers
+
+An id is a prefix, `_01`, and 22 random characters from `A-Z`, `a-z` and `0-9`, for example
+`memstore_01` followed by 22 characters.
+
+| Prefix | Identifies | Constant in `ids.py` |
+|---|---|---|
+| `memstore_` | memory store | `STORE` |
+| `mem_` | memory | `MEMORY` |
+| `memver_` | version | `VERSION` |
+| `memchg_` | change (one commit-sized unit) | `CHANGE` |
+| `sesn_` | session | `SESSION` |
+| `drm_` | dream | `DREAM` |
+
+Timestamps are ISO 8601 in UTC with seconds precision and a `Z` suffix, for example
+`2026-11-30T09:15:00Z`.
+
+## SQLite schema
+
+The connection runs with `journal_mode=wal`, `foreign_keys=on` and `busy_timeout=60000`.
+Columns marked JSON hold JSON text; the Python API returns them decoded.
+
+### stores
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | text, primary key | `memstore_…` |
+| `name` | text, not null | |
+| `slug` | text, not null, unique | Directory name under `memory/`; stays when the name changes. |
+| `description` | text, default `''` | |
+| `metadata` | text, default `'{}'` | JSON; a clone carries `cloned_from`. |
+| `created_at`, `updated_at` | text, not null | |
+| `archived_at` | text | Set once by archive. |
+
+### memories
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | text, primary key | `mem_…` |
+| `store_id` | text, not null | References `stores(id)`, cascade on delete. |
+| `path` | text, not null | Absolute path inside the store. |
+| `content_sha256` | text, not null | SHA-256 of the UTF-8 content. |
+| `size` | integer, not null | Bytes. |
+| `created_at`, `updated_at` | text, not null | |
+| `deleted_at` | text | Set on delete; the row stays. |
+
+Index `memories_live_path`: unique on `(store_id, path)` where `deleted_at is null`.
+
+### versions
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | text, primary key | `memver_…` |
+| `store_id` | text, not null | References `stores(id)`, cascade on delete. |
+| `memory_id` | text, not null | |
+| `path` | text, not null | Path after the operation. |
+| `operation` | text, not null | `created`, `modified`, `renamed` or `deleted`. |
+| `content` | text | Null for `deleted` and after redaction. |
+| `content_sha256` | text | Null for `deleted`. |
+| `size` | integer, default 0 | |
+| `actor` | text, not null | Who made the change. |
+| `created_at` | text, not null | |
+| `redacted_at` | text | |
+| `change_id` | text | `memchg_…`; added by migration to databases from before git history, null in those old rows. |
+
+Index `versions_by_memory` on `(store_id, memory_id, created_at)`.
+
+### changes
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | text, primary key | `memchg_…` |
+| `store_id` | text, not null | References `stores(id)`, cascade on delete. |
+| `actor` | text, not null | Becomes the git author. |
+| `subject` | text, not null | Commit subject. |
+| `body` | text, default `''` | Commit body: agents' summaries and the file list. |
+| `created_at` | text, not null | |
+| `commit_sha` | text | Set once the commit exists. |
+
+Index `changes_by_store` on `(store_id, created_at)`.
+
+### sessions
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | text, primary key | `sesn_…` |
+| `source` | text, not null | Source name. |
+| `external_id` | text, not null | The id the source tool gave the session. Unique together with `source`. |
+| `title`, `agent`, `model`, `project`, `origin` | text, default `''` | `origin` is the file or record the transcript came from. |
+| `created_at`, `updated_at`, `imported_at` | text, not null | |
+| `size` | integer, not null | Bytes of the rendered transcript. |
+| `digest` | text, not null | SHA-256 of the rendered transcript; an unchanged digest means an unchanged session. |
+| `metadata` | text, default `'{}'` | JSON; `agentic-rag-docs` sessions carry `domain` and `entries`. |
+
+### dreams
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | text, primary key | `drm_…` |
+| `status` | text, not null | `pending`, `running`, `completed`, `failed`, `canceled`. |
+| `inputs` | text, not null | JSON: `[{"type": "memory_store", "memory_store_id"}, {"type": "sessions", "session_ids": [...]}]` |
+| `outputs` | text, default `'[]'` | JSON: `[{"type": "memory_store", "memory_store_id"}]` once the run has its output store. |
+| `model` | text, not null | |
+| `instructions` | text, default `''` | |
+| `options` | text, default `'{}'` | JSON of `DreamOptions`. |
+| `session_id` | text | Present for parity with the Dreams API; never set. |
+| `created_at` | text, not null | |
+| `started_at`, `ended_at`, `archived_at` | text | |
+| `usage` | text, default `'{}'` | JSON of `Usage`. |
+| `report` | text, default `'{}'` | JSON, see [Dream report](#dream-report). |
+| `error` | text | JSON `{"type", "message"}` or null. |
+| `pid` | integer | Process running the dream; cleared at the end. |
+
+## Environment variables
+
+| Variable | Read by | Effect |
+|---|---|---|
+| `DMS_HOME` | `config.default_home` | Data directory. Default `~/.local/share/dream-memory-store`. |
+| `DMS_MODEL` | `dms dream create`, `dms nightly` | Default of `--model`. Default `sonnet`. |
+| `DMS_PARALLEL` | `dms dream create`, `dms nightly` | Default of `--parallel`. Default `4`. |
+| `DMS_CLAUDE_BIN` | runner | Path of the Claude Code CLI. Default: `claude` on `PATH`. |
+| `DMS_USE_API_KEY` | runner | `1` keeps `ANTHROPIC_API_KEY` in the agents' environment. Otherwise it is removed so the local Claude login is used. |
+| `DMS_CLAUDE_TOKEN_FILE` | runner | File holding a token from `claude setup-token`. Default `~/.config/dream-memory-store/claude-oauth-token`. Read only when the file exists and `CLAUDE_CODE_OAUTH_TOKEN` is not set. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | runner | Passed through to the agents when set; otherwise filled from the token file. |
+| `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` | runner | Always set to `1` for the agents. |
+| `GIT_*` | git calls | Removed before every git call. `GIT_CONFIG_GLOBAL` is set to the null device and `GIT_CONFIG_NOSYSTEM=1`, so personal git settings never apply. |
+
+## Transcript format and limits
+
+`transcript.render` writes every session in the plain-text layout of the cookbook's analyzer
+prompt: a `SESSION <id>: <title> (…)` line, optional `NOTE ABOUT THIS FILE:` lines, a
+`=== primary thread: <agent> ===` or `=== sub-thread <id>: <agent> ===` header per thread, and
+blocks labeled `USER:`, `AGENT:`, `TOOL CALL <name>:`, `TOOL RESULT (<name>):` (with
+` [error]` on failed results), `THREAD MESSAGE SENT to <name>:`,
+`THREAD MESSAGE RECEIVED from <name>:` and `EVENT <type>:`. A text line that starts like a
+label is indented by one space, and a note says so.
+
+Long texts are cut to a head (70 %) and a tail (30 %) with
+`[... N characters left out ...]` between them:
+
+| `Limits` field | Applies to | Default |
+|---|---|---|
+| `tool_result_chars` | tool results | 3,000 characters |
+| `tool_call_chars` | tool call inputs and `EVENT` lines | 2,000 characters |
+| `message_chars` | user, agent and thread messages | 12,000 characters |
+
+Plain notes (`text` source) and `agentic-rag-docs` sessions are kept whole. `scrub` masks
+values that look like credentials with `[REDACTED]` in every session: private key blocks,
+`sk-…` keys, GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), Slack
+tokens (`xox…`), AWS access key ids (`AKIA…`), JSON web tokens, and the value after
+`password`, `passwort`, `kennwort`, `passwd`, `secret`, `token`, `api_key` or
+`client_secret` (also written with `-` or without a separator, any case, the name optionally
+quoted) followed by `:` or `=` and a value of at least six characters.
+
+## Limits
+
+| Limit | Value | Where |
+|---|---|---|
+| Memories per store | 10,000 | `store.MAX_MEMORIES`; checked on create and on sync. |
+| Sessions per dream | 1 to 100 | `dream.MAX_SESSIONS` |
+| Stores per mount note | 8 | `mount.mount_note` |
+| Mount instructions | 4,096 characters, cut with a marker | `store.MAX_INSTRUCTIONS` |
+| Scoped organizer file list | first 400 changed paths | `Dreams._organize` |
+| Dream list | 100 | `Dreams.list` |
+| Organizer time limit | twice `agent_timeout_s` | `Dreams._organize` |
+
+## Python API
+
+All classes take a `Paths` object from `config.paths()`. Writes that a person or script
+makes through the API are recorded with the given `actor`; the default is `api`.
+
+```python
+from dream_memory_store.config import paths
+from dream_memory_store.store import Stores
+
+stores = Stores(paths())                  # DMS_HOME, or paths(Path("/data/dms"))
+store = stores.get("team-wiki")
+stores.create_memory(store["id"], "/notes/deploy.md", "Deploy with make release.", actor="script")
+```
+
+### config
+
+| Name | Signature | Returns |
+|---|---|---|
+| `paths` | `paths(home: Path \| None = None) -> Paths` | `Paths` for `home` or `default_home()`, directories created. |
+| `default_home` | `default_home() -> Path` | `$DMS_HOME` or `~/.local/share/dream-memory-store`. |
+| `Paths` | frozen dataclass `Paths(home: Path)` | Properties `db`, `memory_root`, `sessions`, `records`, `git_root`, `locks`; method `ensure() -> Paths`. |
+
+### Stores (`dream_memory_store.store`)
+
+`Stores(paths: Paths)`. `ref` is a store id, slug or name.
+
+| Method | Signature | Returns |
+|---|---|---|
+| `create` | `create(name: str, description: str = "", metadata: dict \| None = None)` | store dict |
+| `get` | `get(ref: str)` | store dict with `mount_path` and `memory_count` |
+| `list` | `list(include_archived: bool = False)` | list of store dicts |
+| `update` | `update(ref, name=None, description=None, metadata=None)` | store dict; the slug stays |
+| `archive` | `archive(ref)` | store dict |
+| `delete` | `delete(ref) -> None` | |
+| `mount` | `mount(store: dict) -> Path` | the store's directory |
+| `repo` | `repo(store: dict) -> StoreRepo` | the store's git repository |
+| `list_memories` | `list_memories(ref, path_prefix: str = "/", depth: int = 0)` | list of memory and directory dicts |
+| `retrieve` | `retrieve(ref, memory_id=None, path=None)` | memory dict with `content` |
+| `create_memory` | `create_memory(ref, path: str, content: str, actor: str = "api")` | memory dict |
+| `update_memory` | `update_memory(ref, memory_id: str, content=None, path=None, precondition_sha256=None, actor: str = "api")` | memory dict |
+| `delete_memory` | `delete_memory(ref, memory_id: str, actor: str = "api") -> None` | |
+| `list_versions` | `list_versions(ref, memory_id=None, limit: int = 100)` | version dicts without content, newest first |
+| `retrieve_version` | `retrieve_version(ref, version_id: str)` | version dict with content |
+| `redact_version` | `redact_version(ref, version_id: str)` | version dict; rebuilds git |
+| `prune_versions` | `prune_versions(ref, older_than_days: int = 30, keep_recent: int = 3) -> int` | number of deleted versions; git unchanged |
+| `sync` | `sync(ref, actor: str, message: str = "")` | `{"created", "modified", "renamed", "deleted"}` |
+| `clone` | `clone(ref, name: str, description=None, actor: str = "clone")` | new store dict |
+| `snapshot` | `snapshot(ref, dest: Path) -> Path` | `dest`, holding a copy of the files |
+| `import_dir` | `import_dir(ref, source: Path, actor: str = "import")` | sync result |
+| `protect` | `protect(ref, writable: bool) -> None` | |
+| `is_protected` | `is_protected(ref) -> bool` | |
+| `tag` | `tag(ref, name: str) -> None` | |
+| `git_log` | `git_log(ref, limit: int = 20)` | list of commit dicts |
+| `rebuild_git` | `rebuild_git(ref)` | `{"store", "commits", "head"}` |
+| `lock` | context manager `lock(store_id)` | exclusive `flock` on `locks/<store_id>.lock` |
+| `tx` | context manager `tx()` | `begin immediate` … `commit`, rollback on error |
+| `writable` | context manager `writable(store_id)` | lifts protection for the duration, then restores it |
+
+Module functions: `slugify(name) -> str`, `sha256(text) -> str`, `norm_path(path) -> str`,
+`norm_prefix(prefix) -> str`, `open_stores(paths) -> Stores`. Constants: `MAX_MEMORIES`,
+`MAX_INSTRUCTIONS`.
+
+| Exception | `code` | Raised when |
+|---|---|---|
+| `StoreError` | `invalid_request` | Base class; invalid input, archived store, live head redaction. |
+| `NotFound` | `not_found` | Store, memory or version missing. |
+| `Conflict` | `conflict` | A live memory already exists at the path. |
+| `PreconditionFailed` | `precondition_failed` | `precondition_sha256` does not match. |
+| `LimitExceeded` | `memory_limit_exceeded` | More than 10,000 memories. |
+
+### Sessions (`dream_memory_store.sessions`)
+
+`Sessions(paths: Paths)`.
+
+| Method | Signature | Returns |
+|---|---|---|
+| `file` | `file(session_id: str) -> Path` | `sessions/<id>.txt` |
+| `get` | `get(session_id: str)` | session dict; accepts the `sesn_…` id or the external id; `KeyError` if missing |
+| `text` | `text(session_id: str) -> str` | the rendered transcript |
+| `list` | `list(source=None, project=None, since=None, limit=None)` | session dicts; `project` matches any part of the project path (`*` = any text), `since` compares `imported_at` |
+| `add` | `add(t: Transcript, limits: Limits \| None = None)` | `(session dict, "created" \| "updated" \| "unchanged")` |
+| `import_source` | `import_source(source: str, refs=None, since: float \| None = None, project=None, limits=None)` | `{"counts", "sessions", "errors"}`; `since` is a POSIX timestamp |
+
+### Dreams (`dream_memory_store.dream`)
+
+`Dreams(paths: Paths, runner=run_agent)`. Pass another callable as `runner` to replace the
+Claude Code agents, as the tests do.
+
+| Method | Signature | Returns |
+|---|---|---|
+| `create` | `create(store: str, session_ids: list[str], model: str = "sonnet", instructions: str = "", options: DreamOptions \| None = None)` | dream dict, `pending`; `ValueError` outside 1 to 100 sessions or for an archived store |
+| `get` | `get(dream_id: str)` | dream dict with `"type": "dream"`; `KeyError` if missing |
+| `list` | `list(include_archived: bool = False, limit: int = 20)` | dream dicts, newest first, at most 100 |
+| `cancel` | `cancel(dream_id: str)` | dream dict |
+| `archive` | `archive(dream_id: str)` | dream dict |
+| `run` | `run(dream_id: str, progress=print)` | the finished dream dict; `progress` receives one line per group and organizer pass |
+
+When `options` is omitted, `create` uses `DreamOptions(analyzer_model=model,
+organizer_model=model)`. Otherwise the analyzers and organizer run on the models in
+`options`; `model` is only recorded on the dream.
+
+#### DreamOptions
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `analyzer_model` | str | `"sonnet"` | Model of every analyzer. |
+| `organizer_model` | str | `"sonnet"` | Model of every organizer pass. |
+| `group_size` | int | `20` | Analyzers per group. |
+| `parallel` | int | `4` | Analyzers at the same time. |
+| `organize_every` | int | `0` | Changed memories between scoped organizer passes; `0` only at the end. |
+| `in_place` | bool | `False` | Write into the input store after a snapshot. |
+| `output_name` | str or None | `None` | Name of the new output store. |
+| `agent_timeout_s` | int | `1800` | Seconds per analyzer; the organizer gets twice this. |
+| `final_organize` | bool | `True` | Run the final organizer pass. Not exposed on the command line. |
+| `wait_on_limit` | bool | `True` | On a usage-limit error, sleep until the reset time in the message (plus 120 s; 15 min if none is given) and retry, at most three times. `--no-limit-wait` sets it to `False`. |
+| `max_limit_wait_s` | int | `21600` | Longest single wait; a later reset ends the agent as failed. |
+
+#### Usage
+
+| Field | Meaning |
+|---|---|
+| `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens` | Sums over all agents. |
+| `cost_usd_list_price` | Sum of the cost each agent reported, at list price. |
+| `agents` | Number of agent runs. |
+| `seconds` | Sum of the agents' wall time. |
+| `models` | Model ids the agents actually used. |
+| `permission_denials` | Tool uses the permission rules refused. |
+
+#### Dream report
+
+| Field | Meaning |
+|---|---|
+| `inputs_expected`, `inputs_processed` | Sessions given and sessions whose analyzer succeeded. |
+| `failures` | `[{"input", "reason"}]` per failed analyzer. |
+| `groups` | `[{"group", "inputs", "pages_changed"}]`. |
+| `organizer_passes` | `[{"label", "ok", "scope", "pages_changed", "error"}]`. |
+| `organized`, `index_entries`, `changes` | Outcome of the final organizer pass, as the organizer reported it. |
+| `stubs_removed` | Paths of deleted `MOVED TO` stubs. |
+| `index_entries_counted` | Entries counted in `_index.md`; null if the file is missing. |
+
+### Mounts (`dream_memory_store.mount`)
+
+| Name | Signature | Returns |
+|---|---|---|
+| `Mount` | dataclass `Mount(store: str, access: str = "read_only", instructions: str = "", preload: str \| None = None)` | |
+| `mount_note` | `mount_note(stores: Stores, mounts: list[Mount]) -> str` | the note; `ValueError` for more than 8 mounts |
+| `claude_session_start` | `claude_session_start(stores, mounts) -> str` | SessionStart hook JSON |
+| `claude_commit` | `claude_commit(stores, mounts, hook_input: str = "") -> str` | syncs `read_write` mounts, returns `{"suppressOutput": true}` |
+| `claude_permissions` | `claude_permissions(stores, mounts) -> dict` | settings snippet |
+
+`Mount.instructions` is available only from Python; on the command line the instructions
+come from the preload file.
+
+### Runner (`dream_memory_store.runner`)
+
+| Name | Signature | Returns |
+|---|---|---|
+| `run_agent` | `run_agent(*, system_prompt, message, cwd, model, write_dirs, read_dirs, tools=FILE_TOOLS, timeout_s=1800, log_path=None, register_pid=None)` | `AgentResult` |
+| `AgentResult` | dataclass: `ok`, `text`, `usage`, `cost_usd`, `models`, `turns`, `seconds`, `error`, `denials` | |
+| `extract_json_object` | `extract_json_object(text: str) -> dict \| None` | the last JSON object in the text |
+| `child_env` | `child_env() -> dict` | the agents' environment |
+| `claude_binary` | `claude_binary() -> str` | path of the Claude Code CLI; `RuntimeError` if missing |
+
+`FILE_TOOLS` is `("Read", "Write", "Edit", "Glob", "Grep")`; `READ_TOOLS` is
+`("Read", "Glob", "Grep")`.
+
+### Transcripts and adapters
+
+| Name | Signature |
+|---|---|
+| `transcript.Transcript` | dataclass: `source`, `external_id`, `title`, `agent`, `model`, `project`, `origin`, `created_at`, `updated_at`, `threads`, `notes`, `raw_text`, `verbatim`, `metadata`; property `is_empty` |
+| `transcript.Thread` | dataclass: `id="primary"`, `agent="agent"`, `primary=True`, `events` |
+| `transcript.Event` | dataclass: `kind` (`user`, `agent`, `tool_call`, `tool_result`, `thread_sent`, `thread_received`, `event`), `text`, `name`, `fields`, `ref`, `is_error` |
+| `transcript.Limits` | dataclass: `tool_result_chars=3000`, `tool_call_chars=2000`, `message_chars=12000` |
+| `transcript.render` | `render(t: Transcript, session_id: str, limits: Limits \| None = None) -> str` |
+| `transcript.scrub` | `scrub(text: str) -> str` |
+| `adapters.Adapter` | frozen dataclass: `name`, `description`, `discover(since: float \| None) -> Iterable[str]` or `None`, `load(ref: str) -> list[Transcript]` |
+| `adapters.ADAPTERS` | `dict[str, Adapter]`, the registered sources |
+| `adapters.get` | `get(name: str) -> Adapter`; `KeyError` for an unknown source |
+
+### ids
+
+| Name | Signature |
+|---|---|
+| `new_id` | `new_id(prefix: str) -> str` |
+| `now` | `now() -> str`, current UTC time as ISO 8601 with `Z` |

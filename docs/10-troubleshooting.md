@@ -1,0 +1,351 @@
+---
+id: C-100
+title: Troubleshooting
+type: troubleshooting
+doc_id: dms-docs
+readers: [R1]
+status: drafted
+version: 0.1.0
+depends_on: [C-050, C-060]
+assets: []
+last_reviewed: unreviewed
+summary: Symptoms seen in real use, from failed dreams and permission denials to read-only stores, full disks and sessions that start without their memory, each with a first check and a fix.
+---
+
+# Troubleshooting
+
+The entries are grouped by what you were doing when the problem appeared. Each one starts
+with what you see. Most problems leave your data intact: a failed dream keeps its partial
+output, and every change that was recorded is in the store's versions and git history.
+
+Two commands give the facts for almost every entry:
+
+```bash
+dms dream get <dream id>          # status, error, report.failures, usage
+dms store log team-wiki --limit 5 # the latest commits of the store
+```
+
+Each dream also keeps a folder `DMS_HOME/records/<dream id>/` with its report
+(`report.json`) and one log per agent in `logs/`. A dream started with `--detach` writes its
+progress to `DMS_HOME/records/<dream id>.log`.
+
+## Running dreams
+
+### T-01: Every analyzer fails and the reasons mention logging in or authentication
+
+**What you see.** The dream ends with `"status": "failed"` and the error type
+`inputs_not_processed`. In `report.failures`, every input has a reason that talks about
+logging in, authentication, or an invalid key.
+
+**What it usually means.** The dream agents could not use a Claude account. This happens
+most often when the dream runs where nobody logged in to Claude Code: under cron, in a
+systemd unit, or on a fresh machine. Nothing was written to the store.
+
+**Check this first.**
+
+1. Open a shell as the same user that runs the dream, with the same environment.
+2. Run `claude -p "say ok"`.
+
+If this also fails, the login is the cause. If it answers, check whether the dream used to
+rely on `ANTHROPIC_API_KEY`: `dms` removes that variable from the agents' environment.
+
+**Fix.**
+
+- To use your subscription without an interactive login:
+  1. Run `claude setup-token` and copy the token it prints.
+  2. Save it in `~/.config/dream-memory-store/claude-oauth-token`, or in another file whose
+     path you put into `DMS_CLAUDE_TOKEN_FILE`.
+  3. Make the file readable only for you: `chmod 600 ~/.config/dream-memory-store/claude-oauth-token`.
+- To bill the API key instead, set `DMS_USE_API_KEY=1` in the environment of the dream.
+
+Then start a new dream with the same sessions (see T-04 for how to collect the session ids).
+
+**Confirm it is resolved.** The new dream ends with `"status": "completed"`, and
+`report.inputs_processed` equals `report.inputs_expected`.
+
+### T-02: The dream fails at once with "claude CLI not found"
+
+**What you see.** The dream ends with `"status": "failed"`, error type `internal_error`, and
+the message `RuntimeError: claude CLI not found; install Claude Code or set DMS_CLAUDE_BIN`.
+
+**What it usually means.** The `claude` command is not on the `PATH` of the process that runs
+the dream. Cron jobs often have a much shorter `PATH` than your shell.
+
+**Check this first.** In your shell, run `command -v claude` and note the path.
+
+**Fix.** Set `DMS_CLAUDE_BIN` to that path in the dream's environment, for example at the top
+of the crontab: `DMS_CLAUDE_BIN=/home/you/.local/bin/claude`. Or install Claude Code if the
+command was not found at all.
+
+**Confirm it is resolved.** A new dream no longer fails with this message, and
+`dms dream get <id>` shows `usage.agents` above 0.
+
+### T-03: The dream report shows permission denials
+
+**What you see.** `dms dream get <id>` shows `usage.permission_denials` above 0. The dream
+may still be `completed`, or some inputs are listed in `report.failures`.
+
+**What it usually means.** An agent tried to read or write a path outside the paths it is
+allowed to use, and Claude Code refused it. The most common case seen in real use: the agent
+dropped the store's directory from a path and wrote to `…/memory/deploy.md` instead of
+`…/memory/team-wiki/deploy.md`. The task message of every agent now spells out the full path
+prefix, which made this rare. A few denials are harmless: the agent gets a refusal and tries
+again with the right path. Claude Code refused the call, so no file outside the store was
+changed.
+
+**Check this first.** Look at the refused paths in the agent logs:
+
+```bash
+cd "$DMS_HOME/records/<dream id>/logs"
+for f in *.json; do jq -r .stdout "$f" | jq -c --arg f "$f" '{f: $f, d: .permission_denials}' 2>/dev/null; done
+```
+
+Each line names a log file and the tool calls that were refused, with their input.
+
+**Fix.**
+
+- Paths that only miss the store directory, and a dream that completed: nothing to do.
+- Inputs listed in `report.failures`: dream over those sessions again. The input file names
+  have the form `001-sesn_…txt`; the part after the number is the session id.
+- Many denials for paths that have nothing to do with the store: check whether your dream
+  `--instructions` ask the agents to read or write somewhere else. Agents can only use the
+  store and their own transcript.
+
+**Confirm it is resolved.** The next dream ends `completed` with `report.failures` empty.
+
+### T-04: A dream stays in "running" after a crash or reboot
+
+**What you see.** `dms dream get <id>` shows `"status": "running"` long after the machine
+restarted or the process was killed, and nothing changes.
+
+**What it usually means.** The process that ran the dream ended before it could record the
+end. The dream record still says `running`. Files the agents had already written may be in
+the store directory without being recorded as versions.
+
+**Check this first.** Take the `pid` from `dms dream get <id>` and run `ps -p <pid>`. If no
+process is listed, the dream is no longer running.
+
+**Fix.**
+
+1. Mark the dream as ended:
+
+   ```bash
+   dms dream cancel <dream id>
+   ```
+
+   The status becomes `canceled`. If the process was still alive, this also stops it.
+2. Record what the agents wrote before the crash:
+
+   ```bash
+   dms store sync <output store> --actor recovery
+   ```
+
+   For an in-place dream, the output store is the input store. The unchanged state from
+   before the dream is in `DMS_HOME/records/<dream id>/store-before/`; to go back to it, see
+   [History, rollback and redaction](07-history-and-recovery.md).
+3. Collect the dream's session ids:
+
+   ```bash
+   dms dream get <dream id> | jq -r '.inputs[] | select(.type == "sessions") | .session_ids[]' > ids.txt
+   ```
+
+4. Start a new dream with them. A canceled dream cannot be run again. Leave out
+   `--in-place` if the original dream wrote a new output store.
+
+   ```bash
+   dms dream create --store team-wiki --sessions-file ids.txt --in-place --wait
+   ```
+
+**Confirm it is resolved.** `dms dream list` shows the old dream as `canceled` and the new one
+as `completed`.
+
+### T-04a: A dream seems stuck and the log says "usage limit reached"
+
+**What you see.** The dream has been `running` for a long time and the log's last line reads
+`usage limit reached; waiting N min (You've hit your 5-hour limit · resets …)`.
+
+**What it means.** Nothing is wrong. Your Claude plan's usage limit is reached, and the dream
+waits for the reset time in that message, then retries the agent. Your interactive Claude Code
+sessions hit the same limit, because they share the account.
+
+**What to do.** Wait, or cancel with `dms dream cancel <dream-id>` and start the dream again
+later. To fail fast instead of waiting, create dreams with `--no-limit-wait`. To spend less of
+the limit at once, lower `--parallel`.
+
+### T-05: "No space left on device" during a dream or an import
+
+**What you see.** A dream fails with an error such as `OSError: [Errno 28] No space left on
+device`, agents fail with the same message, or `dms session import` stops with it. On a
+machine with a small `/tmp`, other programs fail at the same time.
+
+**What it usually means.** The disk that holds `DMS_HOME`, or the temporary directory, is
+full. Every dream adds to `DMS_HOME/records/`: a copy of its input transcripts, one log per
+agent, and for in-place dreams a snapshot of the whole store. A dream that writes a new output
+store also copies the store and its git history. Nothing removes these records automatically.
+
+**Check this first.**
+
+```bash
+df -h "$DMS_HOME" /tmp
+du -sh "$DMS_HOME"/* | sort -h
+```
+
+**Fix.**
+
+- Old records you no longer need for recovery: their input folders are read-only, so make
+  them writable before you delete them:
+
+  ```bash
+  chmod -R u+w "$DMS_HOME/records/<dream id>" && rm -rf "$DMS_HOME/records/<dream id>"
+  ```
+
+- `DMS_HOME` on a disk that is too small: move the directory to a larger disk, then set
+  `DMS_HOME` (or pass `--home`) everywhere `dms` runs. Mount notes and permission rules hold
+  absolute paths, so generate them again and replace the old ones (see
+  [Giving your agents the memory](06-mounting-memory.md)).
+- A small `/tmp`: point `TMPDIR` at a directory on a larger disk in the environment that
+  starts the dream; the agents inherit it.
+
+**Confirm it is resolved.** `df -h` shows free space, and a new dream completes.
+
+## Stores and history
+
+### T-06: A write fails with "memory_limit_exceeded"
+
+**What you see.** A `dms memory create` or `dms store sync` prints an error of type
+`memory_limit_exceeded`, for example
+`store memstore_… would exceed 10000 memories; prune or dream first`. A dream fails with
+`LimitExceeded` in its error message, or a Claude Code session's commit hook reports it.
+
+**What it usually means.** A store holds at most 10,000 memories, the same limit as in
+Managed Agents. Every file in the store directory counts, including files that are not
+Markdown. Existing memories stay readable and editable; only new files are refused.
+
+**Check this first.** Run `dms store get team-wiki` and read `memory_count`. Then look at
+where the files are:
+
+```bash
+dms memory list team-wiki --depth 1
+```
+
+**Fix.**
+
+- Delete what is stale or redundant with `dms memory delete team-wiki <mem_id>`, or remove
+  files from the directory and run `dms store sync team-wiki --actor cleanup`.
+- Split the store: create a second store for one topic, copy that topic's files into it with
+  `dms store import`, then delete them from the first store. Mount both.
+- `dms version prune` does not help here: it removes old versions, not memories.
+
+**Confirm it is resolved.** `memory_count` is below 10,000 and the write succeeds.
+
+### T-07: "git history of team-wiki not updated"
+
+**What you see.** A command or a dream prints
+`dream-memory-store: git history of team-wiki not updated: …` on standard error. The command
+itself succeeded.
+
+**What it usually means.** The change was recorded as versions, but the git commit failed.
+The next commit stages the whole store directory, so the history catches up by itself. This
+warning alone is no reason to act.
+
+**Check this first.** Read the reason after the colon, and run `git --version` to confirm
+git is installed.
+
+**Fix.**
+
+- git missing: install it. The next write commits everything that is pending.
+- The reason mentions `index.lock`: a git process ended abruptly. If no git process is
+  running, delete `DMS_HOME/git/team-wiki.git/index.lock`.
+- The warning repeats on every write, or you want the history to line up exactly with the
+  versions: run `dms store git-rebuild team-wiki`.
+
+**Confirm it is resolved.** The next write prints no warning, and
+`dms git team-wiki status --short` prints nothing.
+
+### T-08: An agent cannot write to a store
+
+**What you see.** A Claude Code session with a `read_write` mount reports `Permission denied`
+or `EACCES` when it writes to the store, or Claude Code refuses the write. Or
+`dms memory create` prints `memory store memstore_… is archived (read-only)`.
+
+**What it usually means.** One of three things, most likely first:
+
+1. The store's directory is protected (files `0444`, directories `0555`) by
+   `dms store protect`, or an archived store. Lift it with
+   `dms store protect team-wiki --writable` unless the store is archived.
+2. The mount is `read_only`: the hook or the permission rules still say so, and Claude Code
+   applies the deny rules.
+3. The store is archived. Archiving is one-way.
+
+**Check this first.**
+
+```bash
+ls -ld "$(dms store get team-wiki | jq -r .mount_path)"
+dms store get team-wiki | jq .archived_at
+```
+
+`dr-xr-xr-x` means cause 1. A date in `archived_at` means cause 3. Otherwise check the hook
+command and the `deny` list in your Claude Code settings for cause 2.
+
+**Fix.**
+
+- Cause 1: run `dms store protect team-wiki --writable`. The store stays writable after later
+  dreams, `dms nightly` included, because a dream restores the protection the store had
+  before it started.
+- Cause 2: change the mount to `team-wiki:read_write` in the `SessionStart` hook, run
+  `dms hook claude-permissions --store team-wiki:read_write`, and replace the old `deny`
+  rules with the new output.
+- Cause 3: make a writable copy with its history, `dms store clone team-wiki team-wiki-2`,
+  and mount the copy.
+
+`dms memory` commands write to protected stores and keep the protection; only archived
+stores refuse them.
+
+**Confirm it is resolved.** Let the agent write one file, then run
+`dms store log team-wiki --limit 1`. With the `claude-commit` hook in place, the newest commit
+has the actor `session:<id>`.
+
+## Mounting
+
+### T-09: A session starts without the memory
+
+**What you see.** Asked "Which memory stores do you have?", a new Claude Code session knows
+of none.
+
+**What it usually means.** The `SessionStart` hook ran but printed nothing usable. Common
+reasons: `dms` is not on the `PATH` of the hook, the hook uses a different data directory,
+the store name or the access is misspelled, or more than 8 stores are listed.
+
+**Check this first.** Run the exact command from the hook in a terminal:
+
+```bash
+dms hook claude-session-start --store team-wiki:read_only:/_pinned.md
+```
+
+A working command prints one JSON line with `hookSpecificOutput`. An error prints a JSON
+object with `error` on standard error, for example `memory store not found: team-wiki` or
+`at most 8 memory stores per session`.
+
+**Fix.**
+
+- `command not found`: use the absolute path to `dms` in the hook command.
+- `memory store not found`: check the name with `dms store list`, and add `--home <dir>` to
+  the hook command if your data directory is not the default.
+- `access must be read_only or read_write`: correct the second part of the `--store` value.
+- `at most 8 memory stores per session`: mount fewer stores.
+
+**Confirm it is resolved.** A new session names `team-wiki` and its path when asked.
+
+## If it is still not working
+
+Open an issue at
+[github.com/phense/dream-memory-store](https://github.com/phense/dream-memory-store/issues)
+and include:
+
+- the version (`pip show dream-memory-store`, currently 0.1.0) and the output of
+  `claude --version`,
+- the command you ran and the error message,
+- for a dream, the output of `dms dream get <dream id>` without the `instructions`.
+
+Agent logs and `report.json` can contain text from your sessions. Read them before you attach
+them, and remove anything private.

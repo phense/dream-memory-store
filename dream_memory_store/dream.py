@@ -1,0 +1,479 @@
+"""Dreams: read a memory store and past sessions, write a reorganized memory store.
+
+Lifecycle and resource shape follow the Managed Agents Dreams API (``pending`` ->
+``running`` -> ``completed`` | ``failed`` | ``canceled``; ``inputs``, ``outputs``,
+``usage``, ``error``, ``archived_at``). The pipeline follows Anthropic's cookbook
+"Dreaming with a dynamic workflow": one analyzer per transcript, in groups, then one
+organizer, with the cookbook's prompts.
+
+Differences, all local:
+
+- No lead agent. The cookbook's lead agent only writes the workflow script and reports
+  counts; here that orchestration is deterministic code, which costs no tokens and cannot
+  deviate from the requested shape. (This is the "fold subagents into code and skills"
+  advice from Anthropic's Oct 2026 article.)
+- Every agent runs the newest model of the configured alias (``sonnet`` by default), on the
+  local Claude account.
+- Optional incremental organizing: after every ``organize_every`` changed pages a scoped
+  organizer tidies only the touched files, so later analyzers find fewer duplicates.
+- ``in_place``: update the input store directly (the cookbook's nightly mode) after saving
+  a snapshot, instead of writing a new output store (the Dreams API default).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import signal
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta
+from importlib import resources
+from pathlib import Path
+
+from . import ids
+from .config import Paths
+from .db import connect, row
+from .runner import AgentResult, extract_json_object, run_agent
+from .sessions import Sessions
+from .store import Stores
+
+MAX_SESSIONS = 100
+STUB = re.compile(r"^\s*MOVED TO \[\[([^\]]+)\]\]\s*$")
+TERMINAL = ("completed", "failed", "canceled")
+
+
+def prompt(name: str) -> str:
+    return resources.files("dream_memory_store").joinpath("prompts", f"{name}.md").read_text(
+        encoding="utf-8")
+
+
+def analyzer_preferences(instructions: str) -> str:
+    text = (instructions or "").strip()
+    if not text:
+        return ""
+    return (
+        "Preferences for this run, from the developer; apply them within the methodology below, "
+        "where they refine what to emphasize or how to write but do not override your role, the "
+        "transcript format, or the concurrency rules above:\n"
+        f"<user_instructions>\n{text}\n</user_instructions>\n\n"
+    )
+
+
+def organizer_preferences(instructions: str) -> str:
+    text = (instructions or "").strip()
+    if not text:
+        return ""
+    return (
+        "The developer's preferences about structure or emphasis for this run; apply them within "
+        f"the rules above:\n<user_instructions>\n{text}\n</user_instructions>\n\n"
+    )
+
+
+def fill(template: str, **values: str) -> str:
+    for key, value in values.items():
+        template = template.replace("{" + key + "}", value)
+    return template
+
+
+@dataclass
+class DreamOptions:
+    analyzer_model: str = "sonnet"
+    organizer_model: str = "sonnet"
+    group_size: int = 20
+    parallel: int = 4
+    organize_every: int = 0  # changed pages between scoped organizer passes; 0 = only at the end
+    in_place: bool = False
+    output_name: str | None = None
+    agent_timeout_s: int = 1800
+    final_organize: bool = True
+    wait_on_limit: bool = True  # sleep until a usage limit resets, then retry the agent
+    max_limit_wait_s: int = 6 * 3600
+
+
+LIMIT_HIT = re.compile(r"hit your .{0,40}limit", re.I)
+LIMIT_RESET = re.compile(r"resets\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:\(([^)]+)\))?", re.I)
+
+
+def limit_wait_seconds(error: str | None, now: datetime | None = None) -> float | None:
+    """Seconds until a Claude usage limit named in ``error`` resets (plus a margin), or None
+    when the error is not a usage limit. Without a readable reset time: 15 minutes."""
+    if not error or not LIMIT_HIT.search(error):
+        return None
+    m = LIMIT_RESET.search(error)
+    if not m:
+        return 900.0
+    hour, minute, ampm, zone = int(m[1]), int(m[2] or 0), (m[3] or "").lower(), m[4]
+    if ampm == "pm" and hour < 12:
+        hour += 12
+    if ampm == "am" and hour == 12:
+        hour = 0
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo(zone) if zone else None
+    except Exception:  # unknown zone name: fall back to local time
+        tz = None
+    current = now.astimezone(tz) if now else datetime.now(tz).astimezone(tz)
+    target = current.replace(hour=hour % 24, minute=minute, second=0, microsecond=0)
+    if target <= current:
+        target += timedelta(days=1)
+    return (target - current).total_seconds() + 120
+
+
+@dataclass
+class Usage:
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    cache_creation_input_tokens: int = 0
+    cost_usd_list_price: float = 0.0
+    agents: int = 0
+    seconds: float = 0.0
+    models: list[str] = field(default_factory=list)
+    permission_denials: int = 0
+
+    def add(self, r: AgentResult) -> None:
+        self.permission_denials += len(getattr(r, "denials", []) or [])
+        for key in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                    "cache_creation_input_tokens"):
+            setattr(self, key, getattr(self, key) + int(r.usage.get(key, 0)))
+        self.cost_usd_list_price += r.cost_usd
+        self.agents += 1
+        self.seconds += r.seconds
+        for m in r.models:
+            if m not in self.models:
+                self.models.append(m)
+
+
+class Canceled(Exception):
+    pass
+
+
+class Dreams:
+    def __init__(self, paths: Paths, runner=run_agent):
+        self.paths = paths
+        self.db = connect(paths.db)
+        self.stores = Stores(paths)
+        self.sessions = Sessions(paths)
+        self.runner = runner
+        self._lock = threading.RLock()  # one SQLite connection, shared by agent threads
+        self._pids: set[int] = set()
+        self._progress = print
+
+    # --- resource -------------------------------------------------------------------------
+
+    def create(self, store: str, session_ids: list[str], model: str = "sonnet",
+               instructions: str = "", options: DreamOptions | None = None) -> dict:
+        opts = options or DreamOptions(analyzer_model=model, organizer_model=model)
+        if not 1 <= len(session_ids) <= MAX_SESSIONS:
+            raise ValueError(f"a dream takes 1 to {MAX_SESSIONS} sessions, got {len(session_ids)}")
+        source = self.stores.get(store)
+        if source["archived_at"]:
+            raise ValueError(f"input memory store {source['id']} is archived")
+        resolved = [self.sessions.get(s)["id"] for s in session_ids]
+        dream_id = ids.new_id(ids.DREAM)
+        inputs = [{"type": "memory_store", "memory_store_id": source["id"]},
+                  {"type": "sessions", "session_ids": resolved}]
+        self.db.execute(
+            "insert into dreams(id,status,inputs,model,instructions,options,created_at,usage)"
+            " values(?,?,?,?,?,?,?,?)",
+            (dream_id, "pending", json.dumps(inputs), model, instructions,
+             json.dumps(asdict(opts)), ids.now(), json.dumps(asdict(Usage()))),
+        )
+        return self.get(dream_id)
+
+    def get(self, dream_id: str) -> dict:
+        with self._lock:
+            r = row(self.db.execute("select * from dreams where id=?", (dream_id,)).fetchone())
+        if r is None:
+            raise KeyError(f"dream not found: {dream_id}")
+        r["type"] = "dream"
+        return r
+
+    def list(self, include_archived: bool = False, limit: int = 20) -> list[dict]:
+        q = "select id from dreams" + ("" if include_archived else " where archived_at is null")
+        q += " order by created_at desc limit ?"
+        return [self.get(r["id"]) for r in self.db.execute(q, (min(limit, 100),))]
+
+    def cancel(self, dream_id: str) -> dict:
+        dream = self.get(dream_id)
+        if dream["status"] == "canceled":
+            return dream
+        if dream["status"] in ("completed", "failed"):
+            raise ValueError(f"cannot cancel a {dream['status']} dream")
+        self._set(dream_id, status="canceled", ended_at=ids.now())
+        if dream.get("pid") and dream["pid"] != os.getpid():
+            try:
+                os.kill(dream["pid"], signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        return self.get(dream_id)
+
+    def archive(self, dream_id: str) -> dict:
+        dream = self.get(dream_id)
+        if dream["status"] not in TERMINAL:
+            raise ValueError("cancel a pending or running dream before archiving it")
+        if not dream["archived_at"]:
+            self._set(dream_id, archived_at=ids.now())
+        return self.get(dream_id)
+
+    def _set(self, dream_id: str, **fields) -> None:
+        enc = {k: json.dumps(v) if isinstance(v, (dict, list)) else v for k, v in fields.items()}
+        sets = ",".join(f"{k}=?" for k in enc)
+        with self._lock:
+            self.db.execute(f"update dreams set {sets} where id=?", (*enc.values(), dream_id))
+
+    def _agent(self, dream_id: str, opts: DreamOptions, **kw) -> AgentResult:
+        """Run one agent; on a usage limit, wait for the reset and run it again."""
+        for _ in range(4):
+            res = self.runner(**kw)
+            wait = None if res.ok or not opts.wait_on_limit else limit_wait_seconds(res.error)
+            if wait is None or wait > opts.max_limit_wait_s:
+                return res
+            self._progress(f"[{dream_id}] usage limit reached; waiting {wait / 60:.0f} min"
+                           f" ({res.error})")
+            deadline = time.monotonic() + wait
+            while time.monotonic() < deadline:
+                self._check_canceled(dream_id)
+                time.sleep(min(60.0, max(0.0, deadline - time.monotonic())))
+        return res
+
+    def _check_canceled(self, dream_id: str) -> None:
+        if self.get(dream_id)["status"] == "canceled":
+            raise Canceled()
+
+    def _register_pid(self, pid: int, alive: bool) -> None:
+        with self._lock:
+            (self._pids.add if alive else self._pids.discard)(pid)
+
+    def _kill_agents(self) -> None:
+        with self._lock:
+            pids = list(self._pids)
+        for pid in pids:
+            try:
+                os.killpg(pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+    def _on_sigterm(self, signum, frame):
+        self._kill_agents()
+        raise Canceled()
+
+    # --- pipeline -------------------------------------------------------------------------
+
+    def run(self, dream_id: str, progress=print) -> dict:
+        dream = self.get(dream_id)
+        if dream["status"] != "pending":
+            raise ValueError(f"dream {dream_id} is {dream['status']}, not pending")
+        opts = DreamOptions(**dream["options"])
+        self._progress = progress
+        usage = Usage()
+        records = self.paths.records / dream_id
+        records.mkdir(parents=True, exist_ok=True)
+        records.chmod(0o700)
+        (records / "logs").mkdir(exist_ok=True)
+        self._set(dream_id, status="running", started_at=ids.now(), pid=os.getpid())
+        if threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGTERM, self._on_sigterm)
+        store_in = next(i for i in dream["inputs"] if i["type"] == "memory_store")
+        session_ids = next(i for i in dream["inputs"] if i["type"] == "sessions")["session_ids"]
+        report: dict = {"inputs_expected": len(session_ids), "inputs_processed": 0,
+                        "failures": [], "organized": False, "index_entries": None,
+                        "changes": [], "groups": [], "organizer_passes": []}
+        output = None
+        was_protected = False
+        try:
+            source = self.stores.get(store_in["memory_store_id"])
+            if opts.in_place:
+                self.stores.snapshot(source["id"], records / "store-before")
+                output = source
+            else:
+                name = opts.output_name or f"{source['name']} dream {ids.now()[:10]} {dream_id[-6:]}"
+                output = self.stores.clone(source["id"], name, actor=f"{dream_id}:clone")
+            self._set(dream_id, outputs=[{"type": "memory_store",
+                                          "memory_store_id": output["id"]}])
+            was_protected = self.stores.is_protected(output["id"])
+            self.stores.protect(output["id"], writable=True)
+            mem_dir = Path(output["mount_path"]).resolve()
+            inputs_dir = records / "inputs"
+            inputs_dir.mkdir(exist_ok=True)
+            input_paths = []
+            for n, sid in enumerate(session_ids, 1):
+                target = inputs_dir / f"{n:03d}-{sid}.txt"
+                shutil.copyfile(self.sessions.file(sid), target)
+                target.chmod(0o400)
+                input_paths.append(target.resolve())
+            inputs_dir.chmod(0o500)
+            analyzer_system = fill(prompt("analyzer_system"), mem_dir=str(mem_dir),
+                                   run_preferences=analyzer_preferences(dream["instructions"]))
+            analyzer_system = analyzer_system.replace("/mnt/session/uploads/",
+                                                      f"{inputs_dir.resolve()}/")
+            organizer_system = fill(prompt("organizer_system"), mem_dir=str(mem_dir),
+                                    run_preferences=organizer_preferences(dream["instructions"]))
+            pending_pages: set[str] = set()
+            groups = [input_paths[i:i + opts.group_size]
+                      for i in range(0, len(input_paths), opts.group_size)]
+            for g, group in enumerate(groups, 1):
+                self._check_canceled(dream_id)
+                progress(f"[{dream_id}] group {g}/{len(groups)}: {len(group)} analyzers")
+                results = self._analyze_group(dream_id, group, analyzer_system, mem_dir,
+                                              inputs_dir, opts, records, usage)
+                notes = []
+                for path, res in results:
+                    if res.ok:
+                        report["inputs_processed"] += 1
+                        summary = (extract_json_object(res.text) or {}).get("summary", "")
+                        notes.append(f"{path.name}: {str(summary).strip()[:600]}")
+                    else:
+                        report["failures"].append({"input": path.name, "reason": res.error})
+                        notes.append(f"{path.name}: FAILED {res.error}")
+                changes = self.stores.sync(output["id"], actor=f"{dream_id}:analyzers:group{g}",
+                                           message="\n".join(notes))
+                touched = self._changed_paths(changes)
+                pending_pages |= touched
+                report["groups"].append({"group": g, "inputs": len(group),
+                                         "pages_changed": len(touched)})
+                self._set(dream_id, usage=asdict(usage), report=report)
+                last = g == len(groups)
+                if opts.organize_every and len(pending_pages) >= opts.organize_every and not (
+                        last and opts.final_organize):
+                    self._organize(dream_id, organizer_system, mem_dir, opts, records, usage,
+                                   report, scope=sorted(pending_pages), label=f"scoped{g}")
+                    pending_pages.clear()
+            self._check_canceled(dream_id)
+            if opts.final_organize:
+                progress(f"[{dream_id}] organizer")
+                self._organize(dream_id, organizer_system, mem_dir, opts, records, usage, report,
+                               scope=None, label="final")
+            report["stubs_removed"] = self._sweep_stubs(output, dream_id)
+            report["index_entries_counted"] = self._count_index(mem_dir)
+            status, error = "completed", None
+            if report["inputs_processed"] < report["inputs_expected"]:
+                status = "failed"
+                error = {"type": "inputs_not_processed",
+                         "message": f"{len(report['failures'])} input(s) not analyzed"}
+            elif opts.final_organize and not report["organized"]:
+                status = "failed"
+                error = {"type": "organizer_failed", "message": "the organizer did not finish"}
+        except Canceled:
+            status, error = "canceled", None
+        except Exception as exc:  # keep partial output, as the API does
+            status, error = "failed", {"type": "internal_error",
+                                       "message": f"{type(exc).__name__}: {exc}"}
+        finally:
+            self._kill_agents()
+            if output is not None:
+                try:
+                    self.stores.sync(output["id"], actor=f"{dream_id}:final")
+                finally:
+                    if was_protected:  # leave the store as accessible as it was before
+                        self.stores.protect(output["id"], writable=False)
+        if self.get(dream_id)["status"] == "canceled":
+            status = "canceled"
+        if output is not None and status == "completed":
+            self.stores.tag(output["id"], f"dream/{dream_id}")
+        report_path = records / "report.json"
+        report_path.write_text(json.dumps({"report": report, "usage": asdict(usage)}, indent=1),
+                               encoding="utf-8")
+        self._set(dream_id, status=status, ended_at=ids.now(), usage=asdict(usage),
+                  report=report, error=error, pid=None)
+        return self.get(dream_id)
+
+    def _analyze_group(self, dream_id, group, system, mem_dir, inputs_dir, opts, records, usage):
+        def one(path: Path):
+            self._check_canceled(dream_id)
+            message = (
+                f"Your assigned transcript file: {path}\n"
+                f"The shared memory directory: {mem_dir}\n"
+                f"Every memory file you read or write lies inside {mem_dir}/; start every path"
+                " with that prefix.\n"
+                "When you are done, reply with only the JSON object {\"summary\": \"...\"}."
+            )
+            res = self._agent(dream_id, opts, system_prompt=system, message=message, cwd=mem_dir,
+                              model=opts.analyzer_model, write_dirs=[mem_dir],
+                              read_dirs=[inputs_dir.resolve()], timeout_s=opts.agent_timeout_s,
+                              log_path=records / "logs" / f"analyzer-{path.stem}.json",
+                              register_pid=self._register_pid)
+            if res.ok and extract_json_object(res.text) is None:
+                res.text = json.dumps({"summary": res.text.strip()[:2000]})
+            with self._lock:
+                usage.add(res)
+            return path, res
+
+        with ThreadPoolExecutor(max_workers=max(1, opts.parallel)) as pool:
+            return list(pool.map(one, group))
+
+    def _organize(self, dream_id, system, mem_dir, opts, records, usage, report, scope, label):
+        if scope is None:
+            message = (f"The memory directory is {mem_dir}. All analyzers have finished. "
+                       "Organize the whole directory as your instructions describe. Every path"
+                       f" you read or write starts with {mem_dir}/.")
+        else:
+            listing = "\n".join(scope[:400])
+            message = (
+                f"The memory directory is {mem_dir}. A group of analyzers has just finished; more"
+                " groups will follow, so this is an intermediate pass. Limit it to the files below"
+                " (paths relative to the memory directory), the files they link to, and files that"
+                " duplicate them; keep _index.md correct for every file you touch. Every path you"
+                f" read or write starts with {mem_dir}/.\n<changed>\n"
+                f"{listing}\n</changed>"
+            )
+        res = self._agent(dream_id, opts, system_prompt=system, message=message, cwd=mem_dir,
+                          model=opts.organizer_model, write_dirs=[mem_dir], read_dirs=[],
+                          timeout_s=opts.agent_timeout_s * 2,
+                          log_path=records / "logs" / f"organizer-{label}.json",
+                          register_pid=self._register_pid)
+        usage.add(res)
+        result = extract_json_object(res.text) or {}
+        notes = [str(c).strip()[:300] for c in (result.get("changes") or [])][:60]
+        if not res.ok:
+            notes.insert(0, f"FAILED {res.error}")
+        changes = self.stores.sync(dream_id_store(self, dream_id),
+                                   actor=f"{dream_id}:organizer:{label}",
+                                   message="\n".join(notes))
+        report["organizer_passes"].append({
+            "label": label, "ok": res.ok, "scope": None if scope is None else len(scope),
+            "pages_changed": len(self._changed_paths(changes)), "error": res.error})
+        if scope is None:
+            report["organized"] = res.ok
+            report["index_entries"] = result.get("index_entries")
+            report["changes"] = result.get("changes") or []
+        self._set(dream_id, usage=asdict(usage), report=report)
+
+    @staticmethod
+    def _changed_paths(changes: dict) -> set[str]:
+        out = set(changes.get("created", [])) | set(changes.get("modified", []))
+        out |= {r["to"] for r in changes.get("renamed", [])}
+        return out
+
+    def _sweep_stubs(self, store: dict, dream_id: str) -> list[str]:
+        mount = Path(store["mount_path"])
+        removed = []
+        for file in sorted(mount.rglob("*.md")):
+            try:
+                text = file.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            if STUB.match(text):
+                file.unlink()
+                removed.append("/" + file.relative_to(mount).as_posix())
+        if removed:
+            self.stores.sync(store["id"], actor=f"{dream_id}:stub-sweep")
+        return removed
+
+    @staticmethod
+    def _count_index(mem_dir: Path) -> int | None:
+        index = mem_dir / "_index.md"
+        if not index.exists():
+            return None
+        return sum(1 for line in index.read_text(encoding="utf-8").splitlines()
+                   if line.lstrip("-* ").startswith("[["))
+
+
+def dream_id_store(dreams: Dreams, dream_id: str) -> str:
+    outputs = dreams.get(dream_id)["outputs"]
+    return next(o["memory_store_id"] for o in outputs if o["type"] == "memory_store")

@@ -1,0 +1,330 @@
+---
+id: C-050
+title: Running dreams
+type: task
+doc_id: dms-docs
+readers: [R1]
+status: drafted
+version: 0.1.0
+depends_on: [C-040]
+assets: [A-002]
+last_reviewed: unreviewed
+summary: Start, follow, review and clean up a dream; steer it with instructions; size it for many sessions; dream in place; and run it every night from cron.
+---
+
+# Running dreams
+
+## Goal
+
+You run a dream over a set of sessions, check that every session was analyzed, and either
+put the improved store to use or discard it. The later sections show how to steer a dream,
+size it for many sessions, update a store in place, and repeat the whole thing every night.
+
+## Before you start
+
+- **A store and session ids.** The store exists (`dms store list`) and is not archived, and
+  you have a file with 1 to 100 session ids, one per line. See
+  [Importing sessions](04-importing-sessions.md).
+- **A working Claude Code login.** The dreaming agents run as `claude -p --model sonnet`
+  with your local login. On a machine without an interactive login, such as a server or a
+  cron job, create a long-lived token with `claude setup-token` and save it in
+  `~/.config/dream-memory-store/claude-oauth-token` (or in the file named by
+  `DMS_CLAUDE_TOKEN_FILE`). If `claude` is not on your `PATH`, set `DMS_CLAUDE_BIN` to its
+  full path.
+- **No API key by accident.** `ANTHROPIC_API_KEY` is removed from the agents' environment,
+  so a dream uses your subscription even when the key is set in your shell. To bill a dream
+  to the API key instead, set `DMS_USE_API_KEY=1`.
+- **A sense of the cost.** Each session is read in full by its own analyzer, so cost grows
+  with the number and length of sessions. A dream over the cookbook's 11 example
+  transcripts completed in about 76 seconds, analyzed 11 of 11, had 0 permission denials
+  and cost about $1.34 at list price. All agents here run on Sonnet. The cookbook runs its
+  analyzers and organizer on Haiku by default and reports $0.36 for the same files. The cost
+  figures are Claude Code's list-price estimate. On a subscription they
+  count against your plan usage and are not billed per token.
+
+## What a dream does
+
+Python code runs the steps below in the same order every time. Only the analyzers and the
+organizer are Claude agents. They get the file tools Read, Write, Edit, Glob and Grep, may
+write only inside the output store, and may read only the store and their copies of the
+sessions.
+
+```mermaid
+sequenceDiagram
+    participant D as dms
+    participant S as Output store
+    participant A as Analyzers
+    participant O as Organizer
+    participant G as Git history
+    D->>S: Clone the input store, or snapshot it with --in-place
+    D->>D: Copy the sessions read-only into the dream's records
+    loop Each group of --group-size sessions
+        D->>A: Start up to --parallel analyzers, one per session
+        A->>S: Read, correct and add memories
+        D->>G: Record versions and commit (analyzers:groupN)
+        opt Changed memories since the last pass reach --organize-every
+            D->>O: Scoped pass over the changed files
+            O->>S: Merge, relink, update _index.md
+            D->>G: Commit (organizer:scopedN)
+        end
+    end
+    D->>O: Final pass over the whole store
+    O->>S: Merge, relink, mark conflicts, rebuild _index.md
+    D->>G: Commit (organizer:final)
+    D->>S: Remove "MOVED TO" stub files
+    D->>G: Commit (stub-sweep)
+    D->>S: Restore the store's earlier protection
+    D->>G: Tag dream/ID if the dream completed
+```
+
+*Alt text: A dream runs analyzer groups, commits after each, organizes, then tags the
+result.*
+
+The organizer cannot delete files. When it merges or renames a memory, it leaves a stub
+file that contains only `MOVED TO [[new-slug]]`; the stub sweep at the end removes those.
+
+A dream moves through the states `pending`, `running`, and then `completed`, `failed` or
+`canceled`, as in the hosted
+[Dreams API](https://platform.claude.com/docs/en/managed-agents/dreams). It completes only
+when every session was analyzed and the final organizer pass finished. A failed or canceled
+dream keeps everything written up to that point.
+
+## Steps
+
+### Start the dream
+
+1. Decide where the result goes. By default the dream writes a new store and leaves
+   `team-wiki` unchanged. To update `team-wiki` itself, add `--in-place`; see
+   [Dream in place](#dream-in-place).
+2. Start the dream in the background:
+
+   ```bash
+   dms dream create --store team-wiki --sessions-file ids.txt --detach
+   ```
+
+3. Copy the `id` (`drm_01...`) and the `log` path from the JSON it prints.
+
+The dream is now running in its own process, and its progress goes to the log file
+`<DMS_HOME>/records/<dream-id>.log`. Instead of `--detach` you can pass `--wait`, which runs
+the dream in your terminal, prints the finished dream and exits with status 1 unless the
+dream completed. With neither option the dream is only created, with status `pending`; start
+it later with `dms dream run <dream-id>`, which exits the same way as `--wait`.
+
+You can also pass session ids directly with `--sessions sesn_01...,sesn_01...`. Both options
+can be combined.
+
+### Follow it
+
+1. Show the dream's current state:
+
+   ```bash
+   dms dream get <dream-id>
+   ```
+
+2. Watch the progress lines:
+
+   ```bash
+   tail -f <log>
+   ```
+
+3. To stop the dream early, cancel it:
+
+   ```bash
+   dms dream cancel <dream-id>
+   ```
+
+`dms dream get` shows `status`, the `usage` so far and a `report` with one entry per
+finished group under `groups`. The log shows a line such as
+`[drm_01...] group 2/5: 20 analyzers` per group and `[drm_01...] organizer` for the final
+pass. A canceled dream stops its agents and reports `"status": "canceled"`; the output store
+keeps what was written up to then.
+
+If an agent runs into a usage limit of your Claude plan, the dream does not fail. The log
+shows `usage limit reached; waiting N min` with Claude's own message, the dream waits until
+the reset time named in that message plus two minutes, and then runs the same agent again.
+The dream stays `running` meanwhile and can still be canceled. A wait longer than six hours,
+or more than three waits for one agent, ends that agent as failed. With `--no-limit-wait` the
+agent fails at once instead.
+
+### Review the result
+
+1. When `status` is `completed`, read the report and usage:
+
+   ```bash
+   dms dream get <dream-id>
+   ```
+
+2. Show the output store and its `mount_path`. `<output-store>` is the `memory_store_id`
+   under `outputs` in the dream; the input store's `mount_path` is in
+   `dms store get team-wiki`:
+
+   ```bash
+   dms store get <output-store>
+   ```
+
+3. Compare the two directories:
+
+   ```bash
+   diff -ru <input mount_path> <output mount_path> | less
+   ```
+
+4. Read the output store's `_index.md` and a few of the changed files.
+
+In a good result, `report.inputs_processed` equals `report.inputs_expected`,
+`report.failures` is empty, `report.organized` is `true` and `usage.permission_denials` is
+`0`. `report.changes` lists what the organizer merged, renamed or fixed, and
+`report.stubs_removed` the stub files that were cleaned up. Contradictions the organizer
+could not settle appear in the files as lines starting with `CONFLICT:`; search for them with
+`grep -r "CONFLICT:" <output mount_path>`.
+
+### Use or discard the output
+
+1. To use the output, mount it in place of `team-wiki`; see
+   [Giving your agents the memory](06-mounting-memory.md).
+2. To discard it, delete the output store:
+
+   ```bash
+   dms store delete <output-store> --yes
+   ```
+
+3. When you no longer need the dream in the default list, archive it:
+
+   ```bash
+   dms dream archive <dream-id>
+   ```
+
+`dms store delete` removes the store's files, versions and git history; `dms store archive`
+keeps them and makes the store read-only for good. Archiving a dream hides it from
+`dms dream list` but leaves its output store alone. Only a completed, failed or canceled
+dream can be archived.
+
+A dream lifts the store's write protection while its agents work and restores the earlier
+state when it ends: a store you protected with `dms store protect` is protected again, a
+writable store stays writable. A new output store starts as writable as a fresh store.
+
+## Steer a dream with instructions
+
+Pass `--instructions` to tell the dream what to emphasize:
+
+```bash
+dms dream create --store team-wiki --sessions-file ids.txt --wait \
+  --instructions "Focus on build, test and deploy conventions; skip one-off debugging."
+```
+
+Both the analyzers and the organizer receive the text as the developer's preferences, to
+apply within their normal method. As in the hosted
+[Dreams API](https://platform.claude.com/docs/en/managed-agents/dreams#steer-with-instructions),
+instructions work for focus areas and conventions across the store, not for edits to
+particular lines. To change one memory, use `dms memory update`; see the
+[CLI reference](13-reference-cli.md).
+
+## Size a dream for many sessions
+
+These options of `dms dream create` change how the work is split:
+
+| Option | Default | What it does |
+|---|---|---|
+| `--group-size` | `20` | Sessions per analyzer group. After each group the changes are committed. |
+| `--parallel` | `4` (or `DMS_PARALLEL`) | Analyzers that run at the same time within a group. |
+| `--organize-every` | `0` | Run a scoped organizer pass once this many memories have changed since the last pass. `0` means only the final pass. |
+| `--timeout` | `1800` | Seconds each analyzer may run. Organizer passes get twice as long. |
+| `--model` | `sonnet` (or `DMS_MODEL`) | Model alias or id for all agents. `sonnet` resolves to the newest Sonnet. |
+| `--organizer-model` | value of `--model` | A different model for the organizer only. |
+| `--output-name` | `<store name> dream <date> <suffix>` | Name of the new output store. Ignored with `--in-place`. |
+
+Analyzers in the same group write into the same store at the same time and often create
+files on the same topic. The final organizer merges them, but every later group works on a
+store that still contains the duplicates. A scoped organizer pass tidies only the files that
+changed since the last pass, plus the files they link to and their duplicates, so later
+groups start from a cleaner store.
+
+The scoped pass is checked after each group, never after the last one, because the final
+pass follows anyway. With `--organize-every 10` and `--group-size 2`, the dream checks after
+every second session whether 10 or more memories have changed.
+
+A small experiment led to this option. On one small store with 6 input sessions and group
+size 2:
+
+| Organizer runs | List price | Tokens | Time | Answer score |
+|---|---|---|---|---|
+| Only at the end | $2.41 | 2.27M | 5 min 46 s | 0.76 |
+| Scoped pass every 10 changed memories | $2.00 | 1.39M | 4 min 54 s | 0.83 |
+
+The sample is small. A larger migration used
+`--group-size 8 --organize-every 40`. For a dream of many sessions, start there and adjust:
+a smaller group size commits more often and lets scoped passes run earlier; a larger
+`--parallel` finishes sooner but puts more simultaneous load on your plan.
+
+## Dream in place
+
+With `--in-place` the dream writes into its input store instead of a new one:
+
+```bash
+dms store sync team-wiki
+dms dream create --store team-wiki --sessions-file ids.txt --in-place --wait
+```
+
+The dream first copies the store's files to `<DMS_HOME>/records/<dream-id>/store-before/`.
+The commits and the `dream/<dream-id>` tag then land in `team-wiki`'s own history, so you
+can see and undo each step; see [History, rollback and redaction](07-history-and-recovery.md).
+
+Run `dms store sync` first if you or an agent changed files in the store directly since the
+last recorded change. An in-place dream does not record such changes before it starts, so
+they would be attributed to the first analyzer group.
+
+Use `--in-place` once you trust the results of dreams on your sessions. Until then, the
+default output store lets you compare before and after.
+
+## Dream every night
+
+`dms nightly` imports the sessions that changed since its last successful run and dreams
+over them in place:
+
+```bash
+dms nightly --store team-wiki --source claude-code,codex --project my-app
+```
+
+- **Window.** The first run takes the last 24 hours. Each later run starts where the last
+  successful one started. `--since` overrides the start. The time of the last run is kept in
+  `<DMS_HOME>/nightly-<store slug>.json`.
+- **Sources.** `--source` defaults to `claude-code,codex,agy`. `--project` skips sessions
+  without a project path, which includes all Antigravity sessions; leave `agy` out when you
+  filter by project.
+- **Batches.** More than 100 new sessions are split into several dreams of up to 100 each.
+  Every dream uses `--in-place`, a group size of 20 and the same model for analyzers and
+  organizer. `--model`, `--instructions`, `--organize-every` and `--parallel` work as for
+  `dms dream create`.
+- **Failures.** If any dream of the night does not complete, the command exits with status 1
+  and keeps the old window, so the next run takes the same sessions again.
+
+To run it at 1 AM, add a line to your crontab (`crontab -e`). Use full paths, because cron
+does not load your shell profile or virtual environment:
+
+```cron
+0 1 * * * DMS_CLAUDE_BIN=/full/path/to/claude /full/path/to/.venv/bin/dms nightly --store team-wiki --source claude-code,codex --project my-app >> ~/dms-nightly.log 2>&1
+```
+
+If the cron job cannot use your interactive login, store a token from `claude setup-token`
+as described in [Before you start](#before-you-start).
+
+## Check that it worked
+
+- `dms dream get <dream-id>` shows `"status": "completed"` and `"error": null`.
+- `report.inputs_processed` equals `report.inputs_expected`, and `report.organized` is
+  `true`.
+- `dms store log <output-store> --limit 1` shows `tag: dream/<dream-id>` in `refs`.
+- The dream's records are in `<DMS_HOME>/records/<dream-id>/`: `report.json`, the read-only
+  `inputs/` and one log per agent under `logs/`.
+
+If the status is `failed`, the `error.type` names the reason:
+
+| `error.type` | Meaning |
+|---|---|
+| `inputs_not_processed` | At least one analyzer did not finish; `report.failures` names the session and the reason, such as a timeout. |
+| `organizer_failed` | The final organizer pass did not finish. |
+| `internal_error` | Something else went wrong; `error.message` has the exception. |
+
+The output store keeps the partial result in all three cases. [Troubleshooting](10-troubleshooting.md)
+covers the usual causes, and
+[Privacy, cost and agent isolation](08-privacy-cost-and-isolation.md) explains what the
+agents may and may not do.

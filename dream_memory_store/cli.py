@@ -1,0 +1,389 @@
+"""``dms``: command line for memory stores, sessions and dreams."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from . import adapters
+from .config import paths as get_paths
+from .dream import MAX_SESSIONS, DreamOptions, Dreams
+from .mount import Mount, claude_commit, claude_permissions, claude_session_start, mount_note
+from .sessions import Sessions
+from .store import StoreError, Stores
+
+
+def out(value) -> None:
+    print(json.dumps(value, indent=1, ensure_ascii=False, default=str))
+
+
+def parse_since(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    m = re.fullmatch(r"(\d+)([hdm])", value)
+    if m:
+        n, unit = int(m.group(1)), m.group(2)
+        delta = {"h": timedelta(hours=n), "d": timedelta(days=n), "m": timedelta(minutes=n)}[unit]
+        return datetime.now(UTC) - delta
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def iso(dt: datetime | None) -> str | None:
+    return dt.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z") if dt else None
+
+
+def parse_mounts(values: list[str]) -> list[Mount]:
+    """``store[:read_only|read_write[:preload-path]]``"""
+    mounts = []
+    for value in values:
+        parts = value.split(":", 2)
+        access = parts[1] if len(parts) > 1 and parts[1] else "read_only"
+        if access not in ("read_only", "read_write"):
+            raise ValueError(f"access must be read_only or read_write, not {access!r} in {value!r}")
+        mounts.append(Mount(store=parts[0], access=access,
+                            preload=parts[2] if len(parts) > 2 else None))
+    return mounts
+
+
+def read_content(args) -> str | None:
+    if getattr(args, "file", None):
+        return Path(args.file).read_text(encoding="utf-8")
+    return getattr(args, "content", None)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="dms", description=__doc__)
+    p.add_argument("--home", help="data directory (default $DMS_HOME or"
+                                  " ~/.local/share/dream-memory-store)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    st = sub.add_parser("store", help="memory stores").add_subparsers(dest="action", required=True)
+    s = st.add_parser("create"); s.add_argument("name"); s.add_argument("--description", default="")
+    s = st.add_parser("list"); s.add_argument("--all", action="store_true")
+    for name in ("get", "archive"):
+        st.add_parser(name).add_argument("store")
+    s = st.add_parser("delete"); s.add_argument("store"); s.add_argument("--yes", action="store_true")
+    s = st.add_parser("sync"); s.add_argument("store"); s.add_argument("--actor", default="manual")
+    s = st.add_parser("protect"); s.add_argument("store")
+    s.add_argument("--writable", action="store_true", help="lift protection instead")
+    s = st.add_parser("export"); s.add_argument("store"); s.add_argument("dir")
+    s = st.add_parser("import"); s.add_argument("store"); s.add_argument("dir")
+    s = st.add_parser("clone"); s.add_argument("store"); s.add_argument("name")
+    s = st.add_parser("log", help="the store's git history (committed automatically)")
+    s.add_argument("store"); s.add_argument("--limit", type=int, default=20)
+    s = st.add_parser("git-rebuild", help="recreate the git history from the recorded versions"
+                                          " (backfill for stores from before git history)")
+    s.add_argument("store")
+    s = sub.add_parser("git", help="run git on a store's history, e.g. dms git team-wiki log -p")
+    s.add_argument("store"); s.add_argument("args", nargs=argparse.REMAINDER)
+
+    me = sub.add_parser("memory", help="memories in a store").add_subparsers(dest="action",
+                                                                             required=True)
+    s = me.add_parser("list"); s.add_argument("store"); s.add_argument("--prefix", default="/")
+    s.add_argument("--depth", type=int, default=0)
+    s = me.add_parser("get"); s.add_argument("store"); s.add_argument("--id"); s.add_argument("--path")
+    s = me.add_parser("create"); s.add_argument("store"); s.add_argument("path")
+    s.add_argument("--content"); s.add_argument("--file")
+    s = me.add_parser("update"); s.add_argument("store"); s.add_argument("id")
+    s.add_argument("--content"); s.add_argument("--file"); s.add_argument("--path", dest="new_path")
+    s.add_argument("--precondition", help="content_sha256 the memory must still have")
+    s = me.add_parser("delete"); s.add_argument("store"); s.add_argument("id")
+
+    ve = sub.add_parser("version", help="memory versions").add_subparsers(dest="action",
+                                                                          required=True)
+    s = ve.add_parser("list"); s.add_argument("store"); s.add_argument("--memory")
+    s.add_argument("--limit", type=int, default=50)
+    s = ve.add_parser("get"); s.add_argument("store"); s.add_argument("version")
+    s = ve.add_parser("redact"); s.add_argument("store"); s.add_argument("version")
+    s = ve.add_parser("prune"); s.add_argument("store"); s.add_argument("--days", type=int, default=30)
+
+    se = sub.add_parser("session", help="session transcripts").add_subparsers(dest="action",
+                                                                              required=True)
+    s = se.add_parser("import", help="import sessions from a source")
+    s.add_argument("source", choices=sorted(adapters.ADAPTERS))
+    s.add_argument("refs", nargs="*", help="files (needed for export- and agentic-rag sources)")
+    s.add_argument("--since", help="only files changed since (24h, 7d, ISO time)")
+    s.add_argument("--project", help="only sessions whose project path contains this")
+    s = se.add_parser("list"); s.add_argument("--source"); s.add_argument("--project")
+    s.add_argument("--since"); s.add_argument("--limit", type=int)
+    s.add_argument("--ids", action="store_true", help="print ids only")
+    s = se.add_parser("show"); s.add_argument("session")
+    se.add_parser("sources")
+
+    dr = sub.add_parser("dream", help="dreams").add_subparsers(dest="action", required=True)
+    s = dr.add_parser("create")
+    s.add_argument("--store", required=True)
+    s.add_argument("--sessions", help="comma-separated session ids")
+    s.add_argument("--sessions-file", help="file with one session id per line")
+    s.add_argument("--model", default=os.environ.get("DMS_MODEL", "sonnet"),
+                   help="model alias or id for all dreaming agents (default: sonnet = newest)")
+    s.add_argument("--organizer-model")
+    s.add_argument("--instructions", default="")
+    s.add_argument("--in-place", action="store_true", help="update the input store directly")
+    s.add_argument("--output-name")
+    s.add_argument("--group-size", type=int, default=20)
+    s.add_argument("--parallel", type=int, default=int(os.environ.get("DMS_PARALLEL", "4")))
+    s.add_argument("--organize-every", type=int, default=0,
+                   help="scoped organizer pass after this many changed pages (0: only at the end)")
+    s.add_argument("--timeout", type=int, default=1800, help="seconds per agent")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--wait", action="store_true", help="run now and wait")
+    s.add_argument("--no-limit-wait", action="store_true",
+                   help="fail an agent on a usage limit instead of waiting for the reset")
+    g.add_argument("--detach", action="store_true", help="run in the background")
+    for name in ("get", "cancel", "archive", "run"):
+        dr.add_parser(name).add_argument("dream")
+    s = dr.add_parser("list"); s.add_argument("--all", action="store_true")
+    s.add_argument("--limit", type=int, default=20)
+
+    s = sub.add_parser("mount-note", help="the text that tells a session where its stores are")
+    s.add_argument("--store", action="append", required=True,
+                   help="store[:read_only|read_write[:preload-path]] (repeatable)")
+    s = sub.add_parser("hook", help="session hooks")
+    s.add_argument("kind", choices=["claude-session-start", "claude-permissions",
+                                    "claude-commit"],
+                   help="claude-commit: for Stop/SessionEnd hooks; records and commits what the"
+                        " session wrote to its read_write stores")
+    s.add_argument("--store", action="append", required=True)
+
+    s = sub.add_parser("search", help="rank a store's files by query terms (for people;"
+                                      " agents use their own grep)")
+    s.add_argument("store"); s.add_argument("query"); s.add_argument("--limit", type=int, default=10)
+
+    s = sub.add_parser("nightly", help="import new sessions and dream over them in place")
+    s.add_argument("--store", required=True)
+    s.add_argument("--source", default="claude-code,codex,agy")
+    s.add_argument("--project", help="only sessions whose project path contains this")
+    s.add_argument("--since", help="override the window start (default: last run, else 24h)")
+    s.add_argument("--model", default=os.environ.get("DMS_MODEL", "sonnet"))
+    s.add_argument("--instructions", default="")
+    s.add_argument("--organize-every", type=int, default=0)
+    s.add_argument("--parallel", type=int, default=int(os.environ.get("DMS_PARALLEL", "4")))
+    return p
+
+
+def cmd_store(args, stores: Stores):
+    a = args.action
+    if a == "create":
+        return out(stores.create(args.name, args.description))
+    if a == "list":
+        return out(stores.list(include_archived=args.all))
+    if a == "get":
+        return out(stores.get(args.store))
+    if a == "archive":
+        return out(stores.archive(args.store))
+    if a == "delete":
+        if not args.yes:
+            raise SystemExit("deleting a store removes its memories and versions; add --yes")
+        stores.delete(args.store)
+        return out({"deleted": args.store})
+    if a == "sync":
+        return out(stores.sync(args.store, actor=args.actor))
+    if a == "protect":
+        stores.protect(args.store, writable=args.writable)
+        return out({"store": args.store, "protected": stores.is_protected(args.store)})
+    if a == "export":
+        return out({"exported_to": str(stores.snapshot(args.store, Path(args.dir)))})
+    if a == "import":
+        return out(stores.import_dir(args.store, Path(args.dir), actor="import"))
+    if a == "clone":
+        return out(stores.clone(args.store, args.name))
+    if a == "log":
+        return out(stores.git_log(args.store, args.limit))
+    if a == "git-rebuild":
+        return out(stores.rebuild_git(args.store))
+
+
+def cmd_memory(args, stores: Stores):
+    a = args.action
+    if a == "list":
+        return out(stores.list_memories(args.store, args.prefix, args.depth))
+    if a == "get":
+        return out(stores.retrieve(args.store, memory_id=args.id, path=args.path))
+    if a == "create":
+        return out(stores.create_memory(args.store, args.path, read_content(args) or "",
+                                        actor="cli"))
+    if a == "update":
+        return out(stores.update_memory(args.store, args.id, content=read_content(args),
+                                        path=args.new_path,
+                                        precondition_sha256=args.precondition, actor="cli"))
+    if a == "delete":
+        stores.delete_memory(args.store, args.id, actor="cli")
+        return out({"deleted": args.id})
+
+
+def cmd_version(args, stores: Stores):
+    a = args.action
+    if a == "list":
+        return out(stores.list_versions(args.store, args.memory, args.limit))
+    if a == "get":
+        return out(stores.retrieve_version(args.store, args.version))
+    if a == "redact":
+        return out(stores.redact_version(args.store, args.version))
+    if a == "prune":
+        return out({"pruned": stores.prune_versions(args.store, args.days)})
+
+
+def cmd_session(args, sessions: Sessions):
+    a = args.action
+    if a == "sources":
+        return out({k: v.description for k, v in adapters.ADAPTERS.items()})
+    if a == "import":
+        since = parse_since(args.since)
+        return out(sessions.import_source(args.source, args.refs or None,
+                                          since=since.timestamp() if since else None,
+                                          project=args.project))
+    if a == "list":
+        rows = sessions.list(args.source, args.project, iso(parse_since(args.since)), args.limit)
+        if args.ids:
+            print("\n".join(r["id"] for r in rows))
+            return None
+        return out([{k: r[k] for k in ("id", "source", "title", "project", "created_at",
+                                       "size")} for r in rows])
+    if a == "show":
+        print(sessions.text(args.session))
+
+
+def dream_options(args) -> DreamOptions:
+    return DreamOptions(
+        analyzer_model=args.model, organizer_model=getattr(args, "organizer_model", None)
+        or args.model, group_size=getattr(args, "group_size", 20), parallel=args.parallel,
+        organize_every=args.organize_every, in_place=getattr(args, "in_place", False),
+        output_name=getattr(args, "output_name", None),
+        agent_timeout_s=getattr(args, "timeout", 1800),
+        wait_on_limit=not getattr(args, "no_limit_wait", False))
+
+
+def cmd_dream(args, dreams: Dreams, home: Path):
+    a = args.action
+    if a == "create":
+        ids_ = []
+        if args.sessions:
+            ids_ += [s.strip() for s in args.sessions.split(",") if s.strip()]
+        if args.sessions_file:
+            ids_ += [s.strip() for s in Path(args.sessions_file).read_text().split() if s.strip()]
+        dream = dreams.create(args.store, ids_, model=args.model, instructions=args.instructions,
+                              options=dream_options(args))
+        if args.wait:
+            done = dreams.run(dream["id"], progress=lambda m: print(m, file=sys.stderr))
+            out(done)
+            return 0 if done["status"] == "completed" else 1
+        if args.detach:
+            log = home / "records" / f"{dream['id']}.log"
+            with open(log, "ab") as handle:
+                subprocess.Popen([sys.executable, "-m", "dream_memory_store", "--home", str(home),
+                                  "dream", "run", dream["id"]], stdout=handle, stderr=handle,
+                                 start_new_session=True)
+            dream["log"] = str(log)
+        return out(dream)
+    if a == "run":
+        done = dreams.run(args.dream, progress=lambda m: print(m, file=sys.stderr))
+        out(done)
+        return 0 if done["status"] == "completed" else 1
+    if a == "get":
+        return out(dreams.get(args.dream))
+    if a == "list":
+        return out(dreams.list(include_archived=args.all, limit=args.limit))
+    if a == "cancel":
+        return out(dreams.cancel(args.dream))
+    if a == "archive":
+        return out(dreams.archive(args.dream))
+
+
+def cmd_search(args, stores: Stores):
+    store = stores.get(args.store)
+    terms = [t.lower() for t in re.findall(r"\w+", args.query) if len(t) > 2]
+    mount = Path(store["mount_path"])
+    scored = []
+    for file in mount.rglob("*.md"):
+        text = file.read_text(encoding="utf-8", errors="replace").lower()
+        score = sum(text.count(t) for t in terms) + 5 * sum(t in file.name.lower() for t in terms)
+        if score:
+            scored.append((score, "/" + file.relative_to(mount).as_posix()))
+    return out([{"path": p, "score": s} for s, p in sorted(scored, reverse=True)[:args.limit]])
+
+
+def cmd_nightly(args, home: Path, stores: Stores, sessions: Sessions, dreams: Dreams):
+    store = stores.get(args.store)
+    state_file = home / f"nightly-{store['slug']}.json"
+    state = json.loads(state_file.read_text()) if state_file.exists() else {}
+    started = datetime.now(UTC)
+    since = parse_since(args.since) if args.since else (
+        datetime.fromisoformat(state["last_run"]) if state.get("last_run")
+        else started - timedelta(days=1))
+    new: list[str] = []
+    for source in [s.strip() for s in args.source.split(",") if s.strip()]:
+        result = sessions.import_source(source, since=since.timestamp(), project=args.project)
+        new += result["sessions"]
+        print(f"{source}: {result['counts']}", file=sys.stderr)
+    done = True
+    results = []
+    for i in range(0, len(new), MAX_SESSIONS):
+        batch = new[i:i + MAX_SESSIONS]
+        opts = DreamOptions(analyzer_model=args.model, organizer_model=args.model,
+                            parallel=args.parallel, organize_every=args.organize_every,
+                            in_place=True)
+        dream = dreams.create(store["id"], batch, model=args.model,
+                              instructions=args.instructions, options=opts)
+        dream = dreams.run(dream["id"], progress=lambda m: print(m, file=sys.stderr))
+        results.append({k: dream[k] for k in ("id", "status", "usage", "error")})
+        done = done and dream["status"] == "completed"
+    state["last_run"] = (started if done else since).isoformat()
+    state_file.write_text(json.dumps(state, indent=1))
+    out({"since": iso(since), "sessions": len(new), "dreams": results})
+    return 0 if done else 1
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    paths = get_paths(Path(args.home) if args.home else None)
+    stores, sessions = Stores(paths), Sessions(paths)
+    try:
+        if args.cmd == "store":
+            cmd_store(args, stores)
+        elif args.cmd == "memory":
+            cmd_memory(args, stores)
+        elif args.cmd == "version":
+            cmd_version(args, stores)
+        elif args.cmd == "session":
+            cmd_session(args, sessions)
+        elif args.cmd == "dream":
+            return cmd_dream(args, Dreams(paths), paths.home) or 0
+        elif args.cmd == "mount-note":
+            print(mount_note(stores, parse_mounts(args.store)))
+        elif args.cmd == "hook":
+            mounts = parse_mounts(args.store)
+            if args.kind == "claude-session-start":
+                print(claude_session_start(stores, mounts))
+            elif args.kind == "claude-commit":
+                print(claude_commit(stores, mounts, sys.stdin.read()))
+            else:
+                out(claude_permissions(stores, mounts))
+        elif args.cmd == "git":
+            repo = stores.repo(stores.get(args.store))
+            extra = args.args[1:] if args.args[:1] == ["--"] else args.args
+            proc = repo.git(*extra, check=False)
+            sys.stdout.write(proc.stdout.decode("utf-8", "replace"))
+            sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
+            return proc.returncode
+        elif args.cmd == "search":
+            cmd_search(args, stores)
+        elif args.cmd == "nightly":
+            return cmd_nightly(args, paths.home, stores, sessions, Dreams(paths))
+    except (StoreError, KeyError, ValueError) as exc:
+        print(json.dumps({"error": {"type": getattr(exc, "code", type(exc).__name__),
+                                    "message": str(exc)}}), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
