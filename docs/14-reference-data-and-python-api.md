@@ -39,7 +39,7 @@ variable change it. The directories are created on first use.
 | `records/<dream-id>/logs/organizer-<label>.json` | `0600` | The same for each organizer pass; `<label>` is `final` or `scoped<group>`. |
 | `records/<dream-id>/store-before/` | | Copy of the store before an in-place dream, made only when git is missing or the store has no commit (and by in-place dreams before `pre-dream/` tags). Not part of the git history. Removed by `prune_records`. |
 | `records/<dream-id>/report.json` | | `{"report": …, "usage": …}` at the end of the run. |
-| `records/<dream-id>.log` | | Output of a dream started with `--detach`. |
+| `records/<dream-id>.log` | | Output of a dream started with `--detach`; for a chain, the log of the whole chain under the first dream's id. |
 | `git/<slug>.git` | `git/` is `0700` | The store's git repository; its work tree is `memory/<slug>/`. Tags: `dream/<dream-id>` on the result of a completed dream, `pre-dream/<dream-id>` on the state an in-place dream started from. During a rebuild `<slug>.git.rebuild` and `<slug>.git.old` exist briefly. |
 | `locks/<memstore-id>.lock` | | File locked with `flock` while a store is written. |
 | `nightly-<slug>.json` | | `{"last_run": "<ISO time>"}` of the last fully completed `dms nightly`. |
@@ -218,7 +218,7 @@ quoted) followed by `:` or `=` and a value of at least six characters.
 | Limit | Value | Where |
 |---|---|---|
 | Memories per store | 10,000 | `store.MAX_MEMORIES`; checked on create and on sync. |
-| Sessions per dream | 1 to 100 | `dream.MAX_SESSIONS` |
+| Sessions per dream | 1 to 100; `create_chain` splits more into batches of this size | `dream.MAX_SESSIONS` |
 | Stores per mount note | 8 | `mount.mount_note` |
 | Mount instructions | 4,096 characters, cut with a marker | `store.MAX_INSTRUCTIONS` |
 | Scoped organizer file list | first 400 changed paths | `Dreams._organize` |
@@ -321,6 +321,8 @@ Claude Code agents, as the tests do.
 | `list` | `list(include_archived: bool = False, limit: int = 20)` | dream dicts, newest first, at most 100 |
 | `cancel` | `cancel(dream_id: str)` | dream dict |
 | `archive` | `archive(dream_id: str)` | dream dict |
+| `create_chain` | `create_chain(store: str, session_ids: list[str], model: str = "sonnet", instructions: str = "", options: DreamOptions \| None = None)` | list of `pending` dream dicts, one per batch of at most 100 sessions in the order given. The first uses `options`; every later one has `in_place=True` and, when `options.in_place` is false, `chain_into` set to the first dream's id. All sessions and the store are checked before any dream is created: `KeyError` for an unknown session, `ValueError` for no session or an archived store |
+| `run_chain` | `run_chain(dream_ids: list[str], progress=print, cancel_rest: bool = False)` | every given dream in its current state. Runs `pending` dreams in order, skips `completed` ones, and stops at the first dream that ends otherwise; the rest stay `pending`, or are canceled with `cancel_rest=True` (as `dms nightly` and the migration script do) |
 | `run` | `run(dream_id: str, progress=print)` | the finished dream dict; `progress` receives one line per group and organizer pass |
 | `analyzed_sessions` | `analyzed_sessions(store: str) -> set[str]` | ids of the sessions already analyzed into `store` (id, slug or name) by dreams whose output it is: all inputs of a completed dream; of a failed or canceled one the first `sum(report.groups[].inputs)` inputs in input order, minus those named in `report.failures` |
 | `resume` | `resume(dream_id: str)` | a new `pending` dream over the sessions of a `failed` or `canceled` dream that `analyzed_sessions` of its output store does not contain, in place into that store, with the same model, instructions and options and `options.resumed_from` set; organize-only when none is left; `ValueError` for other statuses |
@@ -347,6 +349,7 @@ organizer_model=model)`. Otherwise the analyzers and organizer run on the models
 | `max_limit_wait_s` | int | `21600` | Longest single wait; a later reset ends the agent as failed. |
 | `keep_inputs` | bool | `False` | Keep `records/<dream>/inputs/` after the dream ends. `--keep-inputs` sets it. |
 | `resumed_from` | str or None | `None` | Set by `resume`: the failed or canceled dream this one continues. |
+| `chain_into` | str or None | `None` | Set by `create_chain` on the later dreams of a chain without `in_place`: the first dream's id. When the dream starts it dreams in place into that dream's output store and records that store in its `inputs`; `internal_error` if the first dream has no output store. `resume` clears it once the store is known. |
 
 #### Usage
 

@@ -25,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from dream_memory_store.config import paths as get_paths  # noqa: E402
-from dream_memory_store.dream import MAX_SESSIONS, DreamOptions, Dreams  # noqa: E402
+from dream_memory_store.dream import DreamOptions, Dreams  # noqa: E402
 from dream_memory_store.sessions import Sessions  # noqa: E402
 from dream_memory_store.store import Conflict, Stores  # noqa: E402
 
@@ -62,23 +62,22 @@ def migrate(domain: str, args, stores: Stores, sessions: Sessions, dreams: Dream
     done = dreams.analyzed_sessions(store["id"])
     todo = [i for i in ids if i not in done]
     log(f"{domain}: {len(ids)} inputs, {len(todo)} to dream")
-    ok = True
-    for start in range(0, len(todo), MAX_SESSIONS):
-        batch = todo[start:start + MAX_SESSIONS]
-        opts = DreamOptions(analyzer_model=args.model, organizer_model=args.model,
-                            group_size=args.group_size, parallel=args.parallel,
-                            organize_every=args.organize_every, in_place=True)
-        dream = dreams.create(store["id"], batch, model=args.model, instructions=args.instructions,
-                              options=opts)
-        log(f"{domain}: {dream['id']} with {len(batch)} inputs")
-        dream = dreams.run(dream["id"], progress=log)
+    if not todo:
+        return True
+    opts = DreamOptions(analyzer_model=args.model, organizer_model=args.model,
+                        group_size=args.group_size, parallel=args.parallel,
+                        organize_every=args.organize_every, in_place=True)
+    chain = dreams.create_chain(store["id"], todo, model=args.model,
+                                instructions=args.instructions, options=opts)
+    for dream in chain:
+        log(f"{domain}: {dream['id']} with {len(dream['inputs'][1]['session_ids'])} inputs")
+    # a rerun recomputes what is left, so dreams after a failure are not kept pending
+    finished = dreams.run_chain([d["id"] for d in chain], progress=log, cancel_rest=True)
+    for dream in finished:
         u = dream["usage"]
         log(f"{domain}: {dream['id']} {dream['status']} cost≈${u['cost_usd_list_price']:.2f}"
             f" agents={u['agents']} denials={u['permission_denials']} error={dream['error']}")
-        ok = ok and dream["status"] == "completed"
-        if not ok:
-            break
-    return ok
+    return all(d["status"] == "completed" for d in finished)
 
 
 def main() -> int:

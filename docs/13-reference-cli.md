@@ -138,7 +138,7 @@ Dreams.
 |---|---|---|---|
 | `dms dream create` | `--store STORE` | required | The input store. Must not be archived. |
 | | `--sessions IDS` | none | Comma-separated session ids. |
-| | `--sessions-file FILE` | none | File with session ids separated by whitespace, usually one per line. Combined with `--sessions`; together 1 to 100 ids. |
+| | `--sessions-file FILE` | none | File with session ids separated by whitespace, usually one per line. Combined with `--sessions`; together at least 1 id. More than 100 ids create a chain of dreams (see below). |
 | | `--model MODEL` | `$DMS_MODEL`, else `sonnet` | Model alias or id for all dreaming agents. `sonnet` resolves to the newest Sonnet at run time. |
 | | `--organizer-model MODEL` | same as `--model` | Model for the organizer only. |
 | | `--instructions TEXT` | `""` | Preferences passed to the analyzers and the organizer. |
@@ -149,11 +149,12 @@ Dreams.
 | | `--organize-every N` | `0` | Run a scoped organizer pass once N memories have changed since the last pass; `0` organizes only at the end. |
 | | `--timeout SECONDS` | `1800` | Time limit per analyzer. The organizer gets twice as long. |
 | | `--no-limit-wait` | off | On a Claude usage limit, fail the agent at once instead of waiting for the reset and retrying. |
-| | `--wait` | off | Run the dream now and print the finished dream. |
-| | `--detach` | off | Start the dream in a background process; the printed dream gains a `log` path, `records/<dream>.log`. |
+| | `--wait` | off | Run the dream now and print the finished dream. For a chain: run its dreams one after another, stop at the first that does not complete. |
+| | `--detach` | off | Start the dream in a background process; the printed dream gains a `log` path, `records/<dream>.log`. For a chain: one background process runs `dms dream run-chain` over all its dreams and logs to `records/<first dream>.log`. |
 | | `--keep-inputs` | off | Keep the read-only copies of the transcripts in `records/<dream>/inputs/` after the dream ends. Without it they are deleted at the end, whatever the status. |
 | `dms dream organize` | `--store STORE` (required), `--model`, `--instructions`, `--detach` | `sonnet` | Creates and runs an organize-only dream: no sessions, in place, only the final organizer pass. Exit code 1 unless it completes. |
 | `dms dream run <dream>` | | | Runs a `pending` dream in the foreground and prints the finished dream. |
+| `dms dream run-chain <dream> [<dream> ...]` | | | Runs the given dreams one after another in the foreground: `pending` ones run, `completed` ones are skipped, and the first that ends otherwise (or is already `failed` or `canceled`) stops the chain; the dreams after it stay `pending`. Prints `{"dreams": [...]}` with every given dream, plus `next` after a stop (see below). Exit code 0 only if all completed, otherwise 1. |
 | `dms dream resume <dream>` | | | For a `failed` or `canceled` dream: creates a new dream over its sessions that no dream has analyzed into its output store yet, with the same model, instructions and options, in place into that output store, and `options.resumed_from` set to `<dream>`. With no session left it creates an organize-only dream. Prints the new dream. Any other status is refused (`ValueError`, exit 2). |
 | | `--wait` | off | Run the new dream now; exit code as `dms dream run`. |
 | | `--detach` | off | Run it in a background process; the printed dream gains a `log` path. |
@@ -167,6 +168,22 @@ Dreams.
 
 `--wait` and `--detach` exclude each other. With neither, `dms dream create` and
 `dms dream resume` only record the dream as `pending`; start it with `dms dream run <dream>`.
+
+### Chains of dreams
+
+`dms dream create` with more than 100 session ids splits them, in the order given, into
+batches of at most 100 and creates one dream per batch. The first is an ordinary dream with
+the given options. Every later one dreams in place into the store the first writes: with
+`--in-place` the input store, otherwise the first dream's new output store
+(`options.chain_into` holds the first dream's id; the store is looked up when the dream
+starts, and the dream's `inputs` are then set to it). All other options are the same for
+every dream. The output is `{"dreams": [...]}` instead of a single dream:
+
+| Mode | Output and exit code |
+|---|---|
+| `--wait` | `{"dreams": [...]}` in their final states. Exit code 0 if all completed; otherwise 1, the remaining dreams stay `pending`, and `next` lists `dms dream resume <failed> --wait` and, if any are left, `dms dream run-chain <remaining ids>`. |
+| `--detach` | `{"dreams": [...], "log": "records/<first dream>.log"}`; exit code 0. |
+| neither | `{"dreams": [...], "run": "dms dream run-chain <ids>"}`, all `pending`; exit code 0. |
 
 A dream's `status` moves `pending` → `running` → `completed`, `failed` or `canceled`.
 `--wait`, `dms dream run` and `dms dream organize` exit with code 0 only for `completed`,
@@ -231,17 +248,19 @@ Imports new sessions and dreams over them in place.
 | `--parallel N` | `$DMS_PARALLEL`, else `4` | As in `dms dream create`. |
 
 Group size (20) and agent timeout (1800 seconds) keep their defaults. New and changed
-sessions are dreamed over in batches of at most 100. The start time of a run is saved in
+sessions are dreamed over in place as a chain of dreams of at most 100 sessions each (see
+[Chains of dreams](#chains-of-dreams)); a dream that does not complete stops the chain and the
+dreams after it are canceled. The start time of a run is saved in
 `<DMS_HOME>/nightly-<slug>.json` only when every dream completed, so a failed night keeps its
 window for the next run. Prints `{"since", "sessions", "dreams": [{"id", "status", "usage",
-"error"}]}`.
+"error"}]}` with every dream of the chain.
 
 ## Errors and exit codes
 
 | Exit code | When |
 |---|---|
 | `0` | Success. `dms dream create` without `--wait` returns 0 once the dream is recorded or started, whatever its later outcome. |
-| `1` | `dms dream create --wait`, `dms dream resume --wait`, `dms dream run`, `dms dream organize` or `dms nightly`: a dream did not complete. `dms store delete` without `--yes`. |
+| `1` | `dms dream create --wait`, `dms dream resume --wait`, `dms dream run`, `dms dream run-chain`, `dms dream organize` or `dms nightly`: a dream did not complete. `dms store delete` without `--yes`. |
 | `2` | A refused request, printed on standard error as `{"error": {"type": …, "message": …}}`. Invalid command-line arguments also exit with 2, with argparse's usage message instead of JSON. |
 | git's code | `dms git`. |
 
@@ -260,7 +279,7 @@ window for the next run. Prints `{"since", "sessions", "dreams": [{"id", "status
 | Limit | Value |
 |---|---|
 | Memories per store | 10,000 |
-| Sessions per dream | 1 to 100 |
+| Sessions per dream | 1 to 100; `dms dream create` and `dms nightly` chain several dreams for more |
 | Stores per mount note or hook | 8 |
 | Mount instructions | 4,096 characters |
 | `dms dream list --limit` | 100 |

@@ -88,7 +88,9 @@ answers.
    `report.restore_point` names the tag, its commit and its change. Without git, or without
    a first commit, the files are copied to `records/<dream>/store-before/` instead.
    Otherwise `Stores.clone` creates a new store with the files and the git history. The
-   output store is made writable.
+   output store is made writable. A later dream of a chain (`create_chain`, for more than 100
+   sessions) carries `chain_into` and first replaces its input store with the first dream's
+   output store, then continues in place.
 3. **Copy the inputs.** Each session's transcript is copied to
    `records/<dream>/inputs/<NNN>-<session>.txt` with mode `0400`; the folder gets `0500`.
 4. **Fill the prompts.** `{mem_dir}` becomes the output directory, `{run_preferences}` the
