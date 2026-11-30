@@ -331,7 +331,7 @@ Imports new sessions and dreams over them in place.
 |---|---|---|
 | `--store STORE` | required | The store to update in place. |
 | `--source LIST` | `claude-code,codex,agy` | Comma-separated sources. Each must support discovery. |
-| `--project TEXT` | none | Only sessions whose project path contains `TEXT`. |
+| `--project TEXT` | none | Only sessions whose project path contains `TEXT`. Repeat the option or separate values with commas for several projects; a session that matches more than one is dreamed over once. |
 | `--since WHEN` | last successful run, else 24 hours ago | Start of the window. |
 | `--model MODEL` | `$DMS_MODEL`, else `sonnet` | Model for every agent, organizer included. |
 | `--instructions TEXT` | `""` | Dream preferences. |

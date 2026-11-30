@@ -232,7 +232,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("nightly", help="import new sessions and dream over them in place")
     s.add_argument("--store", required=True)
     s.add_argument("--source", default="claude-code,codex,agy")
-    s.add_argument("--project", help="only sessions whose project path contains this")
+    s.add_argument("--project", action="append",
+                   help="only sessions whose project path contains this; repeat or separate"
+                        " with commas for several projects")
     s.add_argument("--since", help="override the window start (default: last run, else 24h)")
     s.add_argument("--model", default=os.environ.get("DMS_MODEL", "sonnet"))
     s.add_argument("--instructions", default="")
@@ -457,11 +459,15 @@ def cmd_nightly(args, home: Path, stores: Stores, sessions: Sessions, dreams: Dr
     since = parse_since(args.since) if args.since else (
         datetime.fromisoformat(state["last_run"]) if state.get("last_run")
         else started - timedelta(days=1))
+    projects = [p.strip() for value in (args.project or []) for p in value.split(",")
+                if p.strip()] or [None]
     new: list[str] = []
     for source in [s.strip() for s in args.source.split(",") if s.strip()]:
-        result = sessions.import_source(source, since=since.timestamp(), project=args.project)
-        new += result["sessions"]
-        print(f"{source}: {result['counts']}", file=sys.stderr)
+        for project in projects:
+            result = sessions.import_source(source, since=since.timestamp(), project=project)
+            new += [sid for sid in result["sessions"] if sid not in new]
+            label = f"{source} ({project})" if project else source
+            print(f"{label}: {result['counts']}", file=sys.stderr)
     finished: list[dict] = []
     if new:
         opts = DreamOptions(analyzer_model=args.model, organizer_model=args.model,
