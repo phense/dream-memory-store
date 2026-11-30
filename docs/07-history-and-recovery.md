@@ -44,10 +44,11 @@ of change is complete:
 | A Claude Code session with a `read_write` mount answers or ends | `session:<id>` | `Written during session <id> (Stop).` and the files |
 | `dms store sync` | the `--actor` you give (default `manual`) | the files |
 | `dms store import` | `import` | the files |
-| Files someone changed in the directory without syncing | `external` | recorded before the next `dms memory` write or clone |
+| Files someone changed in the directory without syncing | `external` | recorded before the next `dms memory` write, clone or in-place dream |
 
 A sync that finds no change makes no commit. A completed dream also gets the git tag
-`dream/<dream id>` on the store it wrote.
+`dream/<dream id>` on the store it wrote. An in-place dream tags the commit it starts from
+`pre-dream/<dream id>`, whatever its outcome.
 
 Unsynced edits are attributed to whoever syncs next. If you edit files in the store directory
 yourself, run `dms store sync team-wiki --actor <your name>` afterwards, so your edits are
@@ -125,8 +126,9 @@ history before it stays intact.
 
 ### Roll back the whole store to an earlier state
 
-Use this, for example, to undo an in-place dream. The target can be a `dream/<id>` tag or any
-commit from `dms store log`.
+Use this, for example, to undo an in-place dream. The target can be a `pre-dream/<id>` tag,
+which marks the state an in-place dream started from, a `dream/<id>` tag or any commit from
+`dms store log`.
 
 1. Lift the filesystem protection, because git must replace files in the store directory:
 
@@ -137,11 +139,12 @@ commit from `dms store log`.
 2. Let git restore the directory to the target:
 
    ```bash
-   dms git team-wiki restore --source=dream/<earlier dream id> --staged --worktree -- .
+   dms git team-wiki restore --source=pre-dream/<dream id> --staged --worktree -- .
    ```
 
    Files that did not exist at the target are removed; files that changed get their old
-   content back.
+   content back. `git checkout <target> -- .` does not remove files, so use `restore` as
+   shown.
 3. Record the rollback as versions and one commit:
 
    ```bash
@@ -155,9 +158,11 @@ commit from `dms store log`.
 The rollback is now a normal change on top of the history: the commit `rollback: …` shows
 it, and the newer states are still in the history should you want them back.
 
-After an in-place dream there is a second source: before it starts, the dream copies the
-store to `DMS_HOME/records/<dream id>/store-before/`. You can compare it with the current
-store directory using `diff -r`.
+In-place dreams from before the `pre-dream/` tags, and in-place dreams on a machine without
+git or on a store without any commit, copied the store to
+`DMS_HOME/records/<dream id>/store-before/` instead of tagging it. `report.restore_point` of
+the dream says which of the two it has. Compare such a copy with the current store directory
+using `diff -r`.
 
 ### Scrub text from the history
 
@@ -194,15 +199,19 @@ store directory using `diff -r`.
 
 Redaction rebuilds the store's git repository from the version records: the old repository is
 replaced, so the text is gone from every commit. The commit ids change, and the `dream/…`
-tags are set again on the rebuilt commits. Copies of the repository
+and `pre-dream/…` tags are set again on the rebuilt commits. Copies of the repository
 made before the redaction still hold the text.
 
 Redaction does **not** reach these places, which can hold the same text:
 
-- `DMS_HOME/records/<dream id>/store-before/`, the snapshot an in-place dream takes. Delete
-  that folder, or the file in it, by hand.
-- `DMS_HOME/records/<dream id>/inputs/` and `logs/`, and `DMS_HOME/sessions/<session id>.txt`,
-  if the text came from a session transcript.
+- `DMS_HOME/records/<dream id>/store-before/`, the copy of the store that in-place dreams
+  made before the `pre-dream/` tags, or without git. Newer in-place dreams tag the git
+  history instead, and redaction cleans those tags with everything else. Delete an old folder
+  by hand, or remove all of them after 30 days with `dms dream prune-records`.
+- `DMS_HOME/records/<dream id>/inputs/`, if the dream ran with `--keep-inputs` or was killed
+  before it ended; `DMS_HOME/records/<dream id>/logs/`; and
+  `DMS_HOME/sessions/<session id>.txt`. These matter if the text came from a session
+  transcript.
 - Exports you made with `dms store export`.
 
 [Privacy, cost and agent isolation](08-privacy-cost-and-isolation.md) lists all copies of

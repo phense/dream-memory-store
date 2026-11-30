@@ -34,13 +34,13 @@ variable change it. The directories are created on first use.
 | `sessions/` | `0700` | One rendered transcript per session. |
 | `sessions/<sesn-id>.txt` | `0600` | The transcript in plain-text format. |
 | `records/` | `0700` | Per-dream working files. |
-| `records/<dream-id>/inputs/<NNN>-<sesn-id>.txt` | `0400`, directory `0500` | Read-only copies of the dream's input transcripts, numbered from `001`. |
+| `records/<dream-id>/inputs/<NNN>-<sesn-id>.txt` | `0400`, directory `0500` | Read-only copies of the dream's input transcripts, numbered from `001`. Deleted when the dream ends unless `keep_inputs` is set; a killed dream leaves them, and `prune_records` removes them later. |
 | `records/<dream-id>/logs/analyzer-<NNN>-<sesn-id>.json` | `0600` | Each analyzer's command (message replaced by `<message>`), message, exit code, standard output and the last 4,000 characters of standard error. |
 | `records/<dream-id>/logs/organizer-<label>.json` | `0600` | The same for each organizer pass; `<label>` is `final` or `scoped<group>`. |
-| `records/<dream-id>/store-before/` | | Snapshot of the store before an in-place dream. Not part of the git history. |
+| `records/<dream-id>/store-before/` | | Copy of the store before an in-place dream, made only when git is missing or the store has no commit (and by in-place dreams before `pre-dream/` tags). Not part of the git history. Removed by `prune_records`. |
 | `records/<dream-id>/report.json` | | `{"report": …, "usage": …}` at the end of the run. |
 | `records/<dream-id>.log` | | Output of a dream started with `--detach`. |
-| `git/<slug>.git` | `git/` is `0700` | The store's git repository; its work tree is `memory/<slug>/`. During a rebuild `<slug>.git.rebuild` and `<slug>.git.old` exist briefly. |
+| `git/<slug>.git` | `git/` is `0700` | The store's git repository; its work tree is `memory/<slug>/`. Tags: `dream/<dream-id>` on the result of a completed dream, `pre-dream/<dream-id>` on the state an in-place dream started from. During a rebuild `<slug>.git.rebuild` and `<slug>.git.old` exist briefly. |
 | `locks/<memstore-id>.lock` | | File locked with `flock` while a store is written. |
 | `nightly-<slug>.json` | | `{"last_run": "<ISO time>"}` of the last fully completed `dms nightly`. |
 
@@ -276,7 +276,8 @@ stores.create_memory(store["id"], "/notes/deploy.md", "Deploy with make release.
 | `import_dir` | `import_dir(ref, source: Path, actor: str = "import")` | sync result |
 | `protect` | `protect(ref, writable: bool) -> None` | |
 | `is_protected` | `is_protected(ref) -> bool` | |
-| `tag` | `tag(ref, name: str) -> None` | |
+| `tag` | `tag(ref, name: str) -> str \| None` | the tagged commit; `None` if the store has no commit yet or git failed |
+| `last_change` | `last_change(ref) -> str \| None` | id of the store's newest change |
 | `git_log` | `git_log(ref, limit: int = 20)` | list of commit dicts |
 | `rebuild_git` | `rebuild_git(ref)` | `{"store", "commits", "head"}` |
 | `lock` | context manager `lock(store_id)` | exclusive `flock` on `locks/<store_id>.lock` |
@@ -321,6 +322,7 @@ Claude Code agents, as the tests do.
 | `cancel` | `cancel(dream_id: str)` | dream dict |
 | `archive` | `archive(dream_id: str)` | dream dict |
 | `run` | `run(dream_id: str, progress=print)` | the finished dream dict; `progress` receives one line per group and organizer pass |
+| `prune_records` | `prune_records(older_than_days: int = 30, dry_run: bool = False)` | `{"dry_run", "older_than_days", "removed": [{"dream", "path", "bytes"}], "bytes"}`; deletes `store-before/` and `inputs/` of dreams that ended before the cut-off |
 
 When `options` is omitted, `create` uses `DreamOptions(analyzer_model=model,
 organizer_model=model)`. Otherwise the analyzers and organizer run on the models in
@@ -335,12 +337,13 @@ organizer_model=model)`. Otherwise the analyzers and organizer run on the models
 | `group_size` | int | `20` | Analyzers per group. |
 | `parallel` | int | `4` | Analyzers at the same time. |
 | `organize_every` | int | `0` | Changed memories between scoped organizer passes; `0` only at the end. |
-| `in_place` | bool | `False` | Write into the input store after a snapshot. |
+| `in_place` | bool | `False` | Write into the input store, after tagging its HEAD `pre-dream/<id>` (or copying it to `store-before/` without git). |
 | `output_name` | str or None | `None` | Name of the new output store. |
 | `agent_timeout_s` | int | `1800` | Seconds per analyzer; the organizer gets twice this. |
 | `final_organize` | bool | `True` | Run the final organizer pass. Not exposed on the command line. |
 | `wait_on_limit` | bool | `True` | On a usage-limit error, sleep until the reset time in the message (plus 120 s; 15 min if none is given) and retry, at most three times. `--no-limit-wait` sets it to `False`. |
 | `max_limit_wait_s` | int | `21600` | Longest single wait; a later reset ends the agent as failed. |
+| `keep_inputs` | bool | `False` | Keep `records/<dream>/inputs/` after the dream ends. `--keep-inputs` sets it. |
 
 #### Usage
 
@@ -364,6 +367,7 @@ organizer_model=model)`. Otherwise the analyzers and organizer run on the models
 | `organized`, `index_entries`, `changes` | Outcome of the final organizer pass, as the organizer reported it. |
 | `stubs_removed` | Paths of deleted `MOVED TO` stubs. |
 | `index_entries_counted` | Entries counted in `_index.md`; null if the file is missing. |
+| `restore_point` | In-place dreams only. `{"type": "git_tag", "tag": "pre-dream/<id>", "commit", "change"}`, where `change` is the `memchg_…` id at the tag, or `{"type": "snapshot", "path"}` when the store was copied to `store-before/`. |
 
 ### Mounts (`dream_memory_store.mount`)
 

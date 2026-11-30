@@ -142,7 +142,7 @@ Dreams.
 | | `--model MODEL` | `$DMS_MODEL`, else `sonnet` | Model alias or id for all dreaming agents. `sonnet` resolves to the newest Sonnet at run time. |
 | | `--organizer-model MODEL` | same as `--model` | Model for the organizer only. |
 | | `--instructions TEXT` | `""` | Preferences passed to the analyzers and the organizer. |
-| | `--in-place` | off | Update the input store directly, after a snapshot to `records/<dream>/store-before/`. Without it the dream writes a new store. |
+| | `--in-place` | off | Update the input store directly. Before the first analyzer, direct edits are synced with actor `external` and HEAD is tagged `pre-dream/<dream>`; without git or without a first commit the files are copied to `records/<dream>/store-before/` instead. Without `--in-place` the dream writes a new store. |
 | | `--output-name NAME` | `<input name> dream <YYYY-MM-DD> <last 6 characters of the dream id>` | Name of the new output store. Ignored with `--in-place`. |
 | | `--group-size N` | `20` | Analyzers per group; a group finishes before the next starts. |
 | | `--parallel N` | `$DMS_PARALLEL`, else `4` | Analyzers running at the same time within a group. |
@@ -151,6 +151,7 @@ Dreams.
 | | `--no-limit-wait` | off | On a Claude usage limit, fail the agent at once instead of waiting for the reset and retrying. |
 | | `--wait` | off | Run the dream now and print the finished dream. |
 | | `--detach` | off | Start the dream in a background process; the printed dream gains a `log` path, `records/<dream>.log`. |
+| | `--keep-inputs` | off | Keep the read-only copies of the transcripts in `records/<dream>/inputs/` after the dream ends. Without it they are deleted at the end, whatever the status. |
 | `dms dream organize` | `--store STORE` (required), `--model`, `--instructions`, `--detach` | `sonnet` | Creates and runs an organize-only dream: no sessions, in place, only the final organizer pass. Exit code 1 unless it completes. |
 | `dms dream run <dream>` | | | Runs a `pending` dream in the foreground and prints the finished dream. |
 | `dms dream get <dream>` | | | Prints the dream. |
@@ -158,6 +159,8 @@ Dreams.
 | | `--limit N` | `20` | Maximum number of dreams; values above 100 count as 100. |
 | `dms dream cancel <dream>` | | | Moves a `pending` or `running` dream to `canceled` and stops its process. Canceling a canceled dream changes nothing; a `completed` or `failed` dream cannot be canceled. |
 | `dms dream archive <dream>` | | | Sets `archived_at` on a `completed`, `failed` or `canceled` dream. The output store is not touched. |
+| `dms dream prune-records` | `--older-than-days N` | `30` | Deletes `records/<dream>/store-before/` and `records/<dream>/inputs/` of every `completed`, `failed` or `canceled` dream that ended more than N days ago (archived dreams included). Logs, `report.json`, `pending` and `running` dreams are left alone. Prints `{"dry_run", "older_than_days", "removed": [{"dream", "path", "bytes"}], "bytes"}`; `bytes` is the total freed. |
+| | `--dry-run` | off | Only list what would be removed. |
 
 `--wait` and `--detach` exclude each other. With neither, `dms dream create` only records the
 dream as `pending`; start it with `dms dream run <dream>`.

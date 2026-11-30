@@ -140,9 +140,12 @@ process is listed, the dream is no longer running.
    dms store sync <output store> --actor recovery
    ```
 
-   For an in-place dream, the output store is the input store. The unchanged state from
-   before the dream is in `DMS_HOME/records/<dream id>/store-before/`; to go back to it, see
-   [History, rollback and redaction](07-history-and-recovery.md).
+   For an in-place dream, the output store is the input store. The state from before the
+   dream is the git tag `pre-dream/<dream id>` (or, without git, the copy in
+   `DMS_HOME/records/<dream id>/store-before/`); to go back to it, see
+   [Undo an in-place dream](05-running-dreams.md#undo-an-in-place-dream). A crashed dream
+   also leaves its copied transcripts in `DMS_HOME/records/<dream id>/inputs/`;
+   `dms dream prune-records` removes them once the dream is 30 days old.
 3. Collect the dream's session ids:
 
    ```bash
@@ -179,9 +182,11 @@ device`, agents fail with the same message, or `dms session import` stops with i
 machine with a small `/tmp`, other programs fail at the same time.
 
 **What it usually means.** The disk that holds `DMS_HOME`, or the temporary directory, is
-full. Every dream adds to `DMS_HOME/records/`: a copy of its input transcripts, one log per
-agent, and for in-place dreams a snapshot of the whole store. A dream that writes a new output
-store also copies the store and its git history. Nothing removes these records automatically.
+full. Every dream adds to `DMS_HOME/records/`: one log per agent, and a copy of its input
+transcripts while it runs. The copy stays when the dream ran with `--keep-inputs` or its
+process was killed. In-place dreams on a machine without git, and in-place dreams from before
+the `pre-dream/` tags, also left a copy of the whole store in `store-before/`. A dream that
+writes a new output store copies the store and its git history.
 
 **Check this first.**
 
@@ -192,8 +197,15 @@ du -sh "$DMS_HOME"/* | sort -h
 
 **Fix.**
 
-- Old records you no longer need for recovery: their input folders are read-only, so make
-  them writable before you delete them:
+- Leftover inputs and store copies: see what dreams that ended more than 30 days ago still
+  hold, then remove it. Lower the age with `--older-than-days`:
+
+  ```bash
+  dms dream prune-records --dry-run
+  dms dream prune-records --older-than-days 7
+  ```
+
+  To remove a whole records folder by hand, make its read-only input folder writable first:
 
   ```bash
   chmod -R u+w "$DMS_HOME/records/<dream id>" && rm -rf "$DMS_HOME/records/<dream id>"

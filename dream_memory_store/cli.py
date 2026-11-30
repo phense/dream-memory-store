@@ -144,6 +144,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-limit-wait", action="store_true",
                    help="fail an agent on a usage limit instead of waiting for the reset")
     g.add_argument("--detach", action="store_true", help="run in the background")
+    s.add_argument("--keep-inputs", action="store_true",
+                   help="keep the copied transcripts in records/<dream>/inputs/ after the dream")
+    s = dr.add_parser("prune-records", help="delete store-before/ and inputs/ of dreams that"
+                                            " ended more than N days ago")
+    s.add_argument("--older-than-days", type=int, default=30)
+    s.add_argument("--dry-run", action="store_true", help="only list what would be removed")
     for name in ("get", "cancel", "archive", "run"):
         dr.add_parser(name).add_argument("dream")
     s = dr.add_parser("list"); s.add_argument("--all", action="store_true")
@@ -264,7 +270,8 @@ def dream_options(args) -> DreamOptions:
         organize_every=args.organize_every, in_place=getattr(args, "in_place", False),
         output_name=getattr(args, "output_name", None),
         agent_timeout_s=getattr(args, "timeout", 1800),
-        wait_on_limit=not getattr(args, "no_limit_wait", False))
+        wait_on_limit=not getattr(args, "no_limit_wait", False),
+        keep_inputs=getattr(args, "keep_inputs", False))
 
 
 def cmd_dream(args, dreams: Dreams, home: Path):
@@ -308,6 +315,8 @@ def cmd_dream(args, dreams: Dreams, home: Path):
         done = dreams.run(args.dream, progress=lambda m: print(m, file=sys.stderr))
         out(done)
         return 0 if done["status"] == "completed" else 1
+    if a == "prune-records":
+        return out(dreams.prune_records(args.older_than_days, dry_run=args.dry_run))
     if a == "get":
         return out(dreams.get(args.dream))
     if a == "list":

@@ -16,8 +16,11 @@ Differences, all local:
   local Claude account.
 - Optional incremental organizing: after every ``organize_every`` changed pages a scoped
   organizer tidies only the touched files, so later analyzers find fewer duplicates.
-- ``in_place``: update the input store directly (the cookbook's nightly mode) after saving
-  a snapshot, instead of writing a new output store (the Dreams API default).
+- ``in_place``: update the input store directly (the cookbook's nightly mode) after tagging
+  its git history ``pre-dream/<id>``, instead of writing a new output store (the Dreams API
+  default).
+- The copied inputs are deleted when the dream ends, unless ``keep_inputs`` is set;
+  ``prune_records`` removes old snapshots and inputs.
 """
 
 from __future__ import annotations
@@ -31,13 +34,14 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from importlib import resources
 from pathlib import Path
 
 from . import ids
 from .config import Paths
 from .db import connect, row
+from .gitrepo import git_available
 from .runner import AgentResult, extract_json_object, run_agent
 from .sessions import Sessions
 from .store import Stores
@@ -93,6 +97,7 @@ class DreamOptions:
     final_organize: bool = True
     wait_on_limit: bool = True  # sleep until a usage limit resets, then retry the agent
     max_limit_wait_s: int = 6 * 3600
+    keep_inputs: bool = False  # keep records/<dream>/inputs/ after the dream ends
 
 
 LIMIT_HIT = re.compile(r"hit your .{0,40}limit", re.I)
@@ -296,7 +301,8 @@ class Dreams:
         try:
             source = self.stores.get(store_in["memory_store_id"])
             if opts.in_place:
-                self.stores.snapshot(source["id"], records / "store-before")
+                report["restore_point"] = self._restore_point(source, dream_id, records)
+                self._set(dream_id, report=report)
                 output = source
             else:
                 name = opts.output_name or f"{source['name']} dream {ids.now()[:10]} {dream_id[-6:]}"
@@ -383,12 +389,54 @@ class Dreams:
             status = "canceled"
         if output is not None and status == "completed":
             self.stores.tag(output["id"], f"dream/{dream_id}")
+        if not opts.keep_inputs:
+            remove_tree(records / "inputs")
         report_path = records / "report.json"
         report_path.write_text(json.dumps({"report": report, "usage": asdict(usage)}, indent=1),
                                encoding="utf-8")
         self._set(dream_id, status=status, ended_at=ids.now(), usage=asdict(usage),
                   report=report, error=error, pid=None)
         return self.get(dream_id)
+
+    def _restore_point(self, store: dict, dream_id: str, records: Path) -> dict:
+        """Mark the state an in-place dream starts from: record pending direct edits, then tag
+        HEAD ``pre-dream/<id>``. Without git or without a first commit, copy the files to
+        ``records/<dream>/store-before/`` instead."""
+        self.stores.sync(store["id"], actor="external")
+        tag = f"pre-dream/{dream_id}"
+        commit = self.stores.tag(store["id"], tag) if git_available() else None
+        if commit:
+            return {"type": "git_tag", "tag": tag, "commit": commit,
+                    "change": self.stores.last_change(store["id"])}
+        target = records / "store-before"
+        self.stores.snapshot(store["id"], target)
+        return {"type": "snapshot", "path": str(target)}
+
+    def prune_records(self, older_than_days: int = 30, dry_run: bool = False) -> dict:
+        """Delete ``store-before/`` and ``inputs/`` of dreams that ended (completed, failed or
+        canceled) more than ``older_than_days`` days ago. Logs and ``report.json`` stay;
+        pending and running dreams are never touched."""
+        cutoff = (datetime.now(UTC) - timedelta(days=older_than_days)).replace(
+            microsecond=0).isoformat().replace("+00:00", "Z")
+        removed, total = [], 0
+        with self._lock:
+            rows = self.db.execute(
+                "select id, ended_at, created_at from dreams where status in"
+                " ('completed','failed','canceled') order by created_at").fetchall()
+        for r in rows:
+            if (r["ended_at"] or r["created_at"]) >= cutoff:
+                continue
+            for name in ("store-before", "inputs"):
+                path = self.paths.records / r["id"] / name
+                if not path.is_dir():
+                    continue
+                size = tree_size(path)
+                if not dry_run:
+                    remove_tree(path)
+                removed.append({"dream": r["id"], "path": str(path), "bytes": size})
+                total += size
+        return {"dry_run": dry_run, "older_than_days": older_than_days, "removed": removed,
+                "bytes": total}
 
     def _analyze_group(self, dream_id, group, system, mem_dir, inputs_dir, opts, records, usage):
         def one(path: Path):
@@ -514,6 +562,27 @@ def index_budget_note(mem_dir: Path) -> str:
         " in two steps. This replaces the one-line-per-file rule for the root index only; group"
         " folders may stay as they are or follow the grouping."
     )
+
+
+def tree_size(path: Path) -> int:
+    total = 0
+    for root, _, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def remove_tree(path: Path) -> None:
+    """Delete a records folder, including the read-only ``inputs/`` (folder 0500, files 0400)."""
+    path = Path(path)
+    if not path.is_dir():
+        return
+    for root, _, _ in os.walk(path):
+        os.chmod(root, 0o700)
+    shutil.rmtree(path)
 
 
 def dream_id_store(dreams: Dreams, dream_id: str) -> str:

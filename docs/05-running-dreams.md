@@ -9,7 +9,7 @@ version: 0.1.0
 depends_on: [C-040]
 assets: [A-002]
 last_reviewed: unreviewed
-summary: Start, follow, review and clean up a dream; steer it with instructions; size it for many sessions; dream in place; and run it every night from cron.
+summary: Start, follow, review and clean up a dream; steer it with instructions; size it for many sessions; dream in place and undo it; prune old dream records; and run it every night from cron.
 ---
 
 # Running dreams
@@ -56,7 +56,7 @@ sequenceDiagram
     participant A as Analyzers
     participant O as Organizer
     participant G as Git history
-    D->>S: Clone the input store, or snapshot it with --in-place
+    D->>S: Clone the input store, or tag its history pre-dream/ID with --in-place
     D->>D: Copy the sessions read-only into the dream's records
     loop Each group of --group-size sessions
         D->>A: Start up to --parallel analyzers, one per session
@@ -264,16 +264,88 @@ dms store sync team-wiki
 dms dream create --store team-wiki --sessions-file ids.txt --in-place --wait
 ```
 
-The dream first copies the store's files to `<DMS_HOME>/records/<dream-id>/store-before/`.
-The commits and the `dream/<dream-id>` tag then land in `team-wiki`'s own history, so you
-can see and undo each step; see [History, rollback and redaction](07-history-and-recovery.md).
+Before the first analyzer starts, the dream records any files that were changed in the
+store directly since the last recorded change, as one commit with the actor `external`. It
+then tags that commit `pre-dream/<dream-id>` in `team-wiki`'s git history. The dream's
+commits and, if it completes, the `dream/<dream-id>` tag follow on top, so you can see and
+undo each step; see [History, rollback and redaction](07-history-and-recovery.md).
+`report.restore_point` names the tag and its commit.
 
-Run `dms store sync` first if you or an agent changed files in the store directly since the
-last recorded change. An in-place dream does not record such changes before it starts, so
-they would be attributed to the first analyzer group.
+Run `dms store sync team-wiki --actor <your name>` first if you edited files yourself and
+want the commit to carry your name instead of `external`.
+
+If git is not installed, or the store has no commit yet because it is still empty, the dream
+copies the store's files to `<DMS_HOME>/records/<dream-id>/store-before/` instead, and
+`report.restore_point` gives that path.
+
+### Undo an in-place dream
+
+These steps put `team-wiki` back to the state the dream started from, whether the dream
+completed, failed or was canceled. No dream may be running on the store, and no session may
+be writing to it.
+
+1. Lift the write protection, because git has to replace files in the store directory. Skip
+   this step if the store is not protected:
+
+   ```bash
+   dms store protect team-wiki --writable
+   ```
+
+2. Restore the files of the tag:
+
+   ```bash
+   dms git team-wiki restore --source=pre-dream/<dream-id> --staged --worktree -- .
+   ```
+
+   Files the dream created are removed, and files it changed get their old content back.
+3. Record the rollback as versions and one commit:
+
+   ```bash
+   dms store sync team-wiki --actor rollback
+   ```
+
+4. If you lifted the protection in step 1, set it again:
+
+   ```bash
+   dms store protect team-wiki
+   ```
+
+`dms git team-wiki status --short` now prints nothing, and
+`dms git team-wiki diff --stat pre-dream/<dream-id> HEAD` prints nothing either. The dream's
+commits stay in the history below the rollback commit, so you can go back to them the same
+way.
+
+Use `restore` with `--staged --worktree`, as shown. A plain
+`dms git team-wiki checkout pre-dream/<dream-id> -- .` brings back old content but leaves
+every file the dream added in place.
 
 Use `--in-place` once you trust the results of dreams on your sessions. Until then, the
 default output store lets you compare before and after.
+
+## Clean up old dream records
+
+Each dream leaves a folder `<DMS_HOME>/records/<dream-id>/`. Most of it is small: the report
+and one log per agent. Two parts can be large: `inputs/`, if the dream ran with
+`--keep-inputs` or its process was killed before it could clean up, and `store-before/`, the
+copy of the whole store that in-place dreams made before they used git tags.
+
+1. List what would be removed:
+
+   ```bash
+   dms dream prune-records --dry-run
+   ```
+
+2. Remove it:
+
+   ```bash
+   dms dream prune-records
+   ```
+
+The command looks only at dreams that ended (`completed`, `failed` or `canceled`) more than
+30 days ago; `--older-than-days N` changes the age. It deletes their `store-before/` and
+`inputs/` folders and prints each folder with its size in `bytes`, followed by the total
+`bytes` freed. It never touches a `pending` or `running` dream, the logs or `report.json`.
+The original transcripts stay in `<DMS_HOME>/sessions/`.
 
 ## Reorganize a store without new sessions
 
@@ -322,8 +394,10 @@ as described in [Before you start](#before-you-start).
 - `report.inputs_processed` equals `report.inputs_expected`, and `report.organized` is
   `true`.
 - `dms store log <output-store> --limit 1` shows `tag: dream/<dream-id>` in `refs`.
-- The dream's records are in `<DMS_HOME>/records/<dream-id>/`: `report.json`, the read-only
-  `inputs/` and one log per agent under `logs/`.
+- The dream's records are in `<DMS_HOME>/records/<dream-id>/`: `report.json` and one log per
+  agent under `logs/`. The read-only copies of the session transcripts in `inputs/` are
+  deleted when the dream ends, whatever its status. Pass `--keep-inputs` to
+  `dms dream create` to keep them.
 
 If the status is `failed`, the `error.type` names the reason:
 
