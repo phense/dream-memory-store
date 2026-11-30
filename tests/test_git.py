@@ -148,3 +148,20 @@ def test_git_failure_never_breaks_a_write(home, monkeypatch):
     monkeypatch.undo()
     stores.create_memory(s["id"], "/b.md", "b")
     assert set(git(stores, s["id"], "ls-files").split()) == {"a.md", "b.md"}
+
+
+def test_repository_has_no_absolute_worktree_and_can_be_served(home, tmp_path):
+    import subprocess
+    stores = Stores(home)
+    s = stores.create("portable")
+    stores.create_memory(s["id"], "/a.md", "a")
+    repo = stores.repo(stores.get(s["id"]))
+    assert "worktree" not in (repo.git_dir / "config").read_text()
+    # an older repository with a path from another machine heals on the next write
+    repo.git("config", "core.worktree", "/nonexistent/elsewhere")
+    stores.create_memory(s["id"], "/b.md", "b")
+    assert "worktree" not in (repo.git_dir / "config").read_text()
+    # --no-local forces upload-pack/pack-objects, as a fetch over SSH does
+    proc = subprocess.run(["git", "clone", "-q", "--mirror", "--no-local", str(repo.git_dir),
+                           str(tmp_path / "mirror.git")], capture_output=True)
+    assert proc.returncode == 0, proc.stderr

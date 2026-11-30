@@ -108,13 +108,30 @@ class StoreRepo:
     def ensure(self, git_dir: Path | None = None) -> None:
         target = git_dir or self.git_dir
         if (target / "HEAD").exists():
+            self._drop_worktree(target)
             return
         target.parent.mkdir(parents=True, exist_ok=True)
         self.git("init", "-q", "-b", "main", git_dir=target)
+        self._drop_worktree(target)
         self.git("config", "core.bare", "false", git_dir=target)
         self.git("config", "gc.auto", "256", git_dir=target)
         (target / "info").mkdir(exist_ok=True)
         (target / "info" / "exclude").write_text(EXCLUDES, encoding="utf-8")
+
+    def _drop_worktree(self, target: Path) -> None:
+        """Remove ``core.worktree``, which ``git --work-tree=... init`` writes.
+
+        Every call passes ``--work-tree`` anyway. An absolute path in the config would tie
+        the repository to one machine: after ``DMS_HOME`` moves, plain git commands on it
+        (``git upload-pack`` when someone fetches over SSH) fail with "Invalid path".
+        """
+        config = target / "config"
+        try:
+            text = config.read_text(encoding="utf-8")
+        except OSError:
+            return
+        if "worktree" in text:
+            self.git("config", "--unset-all", "core.worktree", git_dir=target, check=False)
 
     # --- normal operation -----------------------------------------------------------------
 
