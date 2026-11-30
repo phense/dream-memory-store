@@ -109,8 +109,8 @@ You see one entry per note file, with titles such as
    python3 scripts/migrate_agentic_rag.py --domains ops
    ```
 
-   The script dreams over the domain's inputs in place, oldest first, in batches of at most
-   100 inputs. It prints each dream's status, its list-price cost, the number of agents and
+   The script dreams over the domain's inputs in place, oldest first, as a chain of dreams
+   of at most 100 inputs each (the same `Dreams.create_chain` that `dms dream create` uses). It prints each dream's status, its list-price cost, the number of agents and
    the permission denials.
 2. Look at the result:
 
@@ -165,7 +165,8 @@ yourself.
    also those from a failed or canceled dream, so the rerun continues where the failure
    happened.
 
-In one domain the script stops at the first failed dream and moves on to the next domain.
+In one domain the script stops at the first failed dream, cancels the dreams of the chain
+that have not run yet, and moves on to the next domain.
 To decide what is already done it calls `Dreams.analyzed_sessions`, the same rule
 `dms dream resume` uses: every input of a completed dream of the store counts, and of a
 failed or canceled one the inputs of the analyzer groups it finished, minus the inputs listed

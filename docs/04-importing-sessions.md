@@ -145,7 +145,8 @@ file changed.
    dms session list --source claude-code --project my-app --ids | tail -n 20 > ids.txt
    ```
 
-4. Count the lines; a dream takes 1 to 100 sessions:
+4. Count the lines. A dream takes 1 to 100 sessions; with more, `dms dream create` runs a
+   chain of dreams (see [Running dreams](05-running-dreams.md#dream-over-more-than-100-sessions)):
 
    ```bash
    wc -l ids.txt
@@ -177,7 +178,7 @@ secrets, read [Privacy, cost and agent isolation](08-privacy-cost-and-isolation.
 
 ## Check that it worked
 
-- `wc -l ids.txt` prints a number from 1 to 100.
+- `wc -l ids.txt` prints a number of 1 or more; above 100 the ids become a chain of dreams.
 - `dms session show <id>` for one of the ids prints a `SESSION` line followed by `USER:` and
   `AGENT:` blocks, or your note text for a `text` session.
 

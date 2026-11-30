@@ -23,8 +23,9 @@ size it for many sessions, update a store in place, and repeat the whole thing e
 ## Before you start
 
 - **A store and session ids.** The store exists (`dms store list`) and is not archived, and
-  you have a file with 1 to 100 session ids, one per line. See
-  [Importing sessions](04-importing-sessions.md).
+  you have a file with session ids, one per line. One dream takes 1 to 100 sessions; more are
+  split into a chain of dreams, see [Dream over more than 100 sessions](#dream-over-more-than-100-sessions).
+  See [Importing sessions](04-importing-sessions.md).
 - **A working Claude Code login.** The dreaming agents run as `claude -p --model sonnet`
   with your local login. On a machine without an interactive login, such as a server or a
   cron job, create a long-lived token with `claude setup-token` and save it in
@@ -286,6 +287,32 @@ The sample is small. A larger migration used
 a smaller group size commits more often and lets scoped passes run earlier; a larger
 `--parallel` finishes sooner but puts more simultaneous load on your plan.
 
+### Dream over more than 100 sessions
+
+A single dream takes at most 100 sessions, as in the hosted Dreams API. When you pass more to
+`dms dream create`, it splits them, in the order given, into batches of at most 100 and
+creates one dream per batch:
+
+- The first dream is an ordinary dream with your options: it writes a new output store, or
+  the input store itself with `--in-place`.
+- Every later dream writes in place into the store the first dream writes. Without
+  `--in-place` that is the first dream's new output store, which exists only once the first
+  dream runs; the later dreams carry `options.chain_into` with the first dream's id and look
+  the store up when they start.
+
+All other options apply to every dream of the chain. The command prints
+`{"dreams": [...]}` with every dream of the chain instead of a single dream:
+
+| Option | What happens |
+|---|---|
+| `--wait` | The dreams run one after another in your terminal. The first one that does not complete stops the chain; the later ones stay `pending`. The command exits with status 1 and adds `next`: the commands that continue the chain, `dms dream resume <failed-id> --wait` and `dms dream run-chain <remaining ids>`. |
+| `--detach` | One background process runs the whole chain, with the same stop rule, and logs to `<DMS_HOME>/records/<first-dream-id>.log`, which the output names in `log`. |
+| neither | The dreams are only created, as `pending`. The output's `run` holds the command that runs them: `dms dream run-chain <id> <id> ...`. |
+
+`dms dream run-chain` takes dream ids in order, runs the pending ones one after another,
+skips completed ones and stops at the first that does not complete, with the same output
+and exit codes as `--wait`.
+
 ## Dream in place
 
 With `--in-place` the dream writes into its input store instead of a new one:
@@ -402,12 +429,14 @@ dms nightly --store team-wiki --source claude-code,codex --project my-app
 - **Sources.** `--source` defaults to `claude-code,codex,agy`. `--project` skips sessions
   without a project path, which includes all Antigravity sessions; leave `agy` out when you
   filter by project.
-- **Batches.** More than 100 new sessions are split into several dreams of up to 100 each.
-  Every dream uses `--in-place`, a group size of 20 and the same model for analyzers and
-  organizer. `--model`, `--instructions`, `--organize-every` and `--parallel` work as for
-  `dms dream create`.
-- **Failures.** If any dream of the night does not complete, the command exits with status 1
-  and keeps the old window, so the next run takes the same sessions again.
+- **Batches.** More than 100 new sessions become a chain of dreams of up to 100 each, as with
+  `dms dream create`. Every dream runs in place, with a group size of 20 and the same model
+  for analyzers and organizer. `--model`, `--instructions`, `--organize-every` and
+  `--parallel` work as for `dms dream create`.
+- **Failures.** If a dream of the night does not complete, the chain stops, the dreams after
+  it are canceled, and the command exits with status 1. The old window is kept for the next
+  run. To finish the failed dream's sessions, run `dms dream resume <dream-id> --wait` with
+  the id from the output.
 
 To run it at 1 AM, add a line to your crontab (`crontab -e`). Use full paths, because cron
 does not load your shell profile or virtual environment:

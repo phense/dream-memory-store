@@ -21,6 +21,8 @@ Differences, all local:
   default).
 - The copied inputs are deleted when the dream ends, unless ``keep_inputs`` is set;
   ``prune_records`` removes old snapshots and inputs.
+- More than 100 sessions become a chain of dreams (``create_chain``/``run_chain``): the first
+  batch is an ordinary dream, every later one dreams in place into the store it writes.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ import signal
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from importlib import resources
 from pathlib import Path
@@ -99,6 +101,7 @@ class DreamOptions:
     max_limit_wait_s: int = 6 * 3600
     keep_inputs: bool = False  # keep records/<dream>/inputs/ after the dream ends
     resumed_from: str | None = None  # the failed or canceled dream this one continues
+    chain_into: str | None = None  # dream in place into the output store of this dream
 
 
 LIMIT_HIT = re.compile(r"hit your .{0,40}limit", re.I)
@@ -199,6 +202,58 @@ class Dreams:
         )
         return self.get(dream_id)
 
+    def create_chain(self, store: str, session_ids: list[str], model: str = "sonnet",
+                     instructions: str = "", options: DreamOptions | None = None) -> list[dict]:
+        """Pending dreams over any number of sessions, in batches of at most 100.
+
+        The first batch is an ordinary dream with ``options`` (a new output store, or in place).
+        Every later batch dreams in place into the store the first one writes: the input store
+        itself with ``in_place``, otherwise the first dream's output store, which exists only
+        once it runs (``options.chain_into``). Run the list with ``run_chain``."""
+        if not session_ids:
+            raise ValueError(f"a dream takes 1 to {MAX_SESSIONS} sessions, got 0")
+        source = self.stores.get(store)
+        if source["archived_at"]:
+            raise ValueError(f"input memory store {source['id']} is archived")
+        for sid in session_ids:  # fail before any dream exists
+            self.sessions.get(sid)
+        opts = options or DreamOptions(analyzer_model=model, organizer_model=model)
+        batches = [session_ids[i:i + MAX_SESSIONS]
+                   for i in range(0, len(session_ids), MAX_SESSIONS)]
+        first = self.create(source["id"], batches[0], model=model, instructions=instructions,
+                            options=replace(opts))
+        chain = [first]
+        for batch in batches[1:]:
+            later = replace(opts, in_place=True,
+                            chain_into=None if opts.in_place else first["id"])
+            chain.append(self.create(source["id"], batch, model=model,
+                                     instructions=instructions, options=later))
+        return chain
+
+    def run_chain(self, dream_ids: list[str], progress=print,
+                  cancel_rest: bool = False) -> list[dict]:
+        """Run dreams one after another; stop at the first that does not complete.
+
+        Completed dreams in the list are skipped. After a stop the remaining dreams stay
+        ``pending`` (to run later, for example after ``resume``), or are canceled with
+        ``cancel_rest``. Returns every dream of the list in its current state."""
+        results: list[dict] = []
+        for n, dream_id in enumerate(dream_ids):
+            dream = self.get(dream_id)
+            if dream["status"] == "pending":
+                progress(f"[chain] dream {n + 1}/{len(dream_ids)}: {dream_id}")
+                dream = self.run(dream_id, progress=progress)
+            results.append(dream)
+            if dream["status"] != "completed":
+                rest = dream_ids[n + 1:]
+                if cancel_rest:
+                    for other in rest:
+                        if self.get(other)["status"] == "pending":
+                            self.cancel(other)
+                results += [self.get(other) for other in rest]
+                break
+        return results
+
     def get(self, dream_id: str) -> dict:
         with self._lock:
             r = row(self.db.execute("select * from dreams where id=?", (dream_id,)).fetchone())
@@ -282,8 +337,9 @@ class Dreams:
                    if o.get("type") == "memory_store"]
         if outputs:
             target = outputs[0]
-            opts.in_place = True
+            opts.in_place, opts.chain_into = True, None
         else:  # failed before it had an output store: start over as the original would
+            # (a later batch of a chain keeps chain_into and looks up its store again)
             target = next(i["memory_store_id"] for i in dream["inputs"]
                           if i["type"] == "memory_store")
         done = self.analyzed_sessions(target) if outputs else set()
@@ -358,6 +414,11 @@ class Dreams:
         output = None
         was_protected = False
         try:
+            if opts.chain_into:  # a later batch of a chain: the first batch's output store
+                store_in = {"type": "memory_store",
+                            "memory_store_id": self._output_of(opts.chain_into)}
+                self._set(dream_id, inputs=[store_in, {"type": "sessions",
+                                                       "session_ids": session_ids}])
             source = self.stores.get(store_in["memory_store_id"])
             if opts.in_place:
                 report["restore_point"] = self._restore_point(source, dream_id, records)
@@ -456,6 +517,13 @@ class Dreams:
         self._set(dream_id, status=status, ended_at=ids.now(), usage=asdict(usage),
                   report=report, error=error, pid=None)
         return self.get(dream_id)
+
+    def _output_of(self, dream_id: str) -> str:
+        outputs = [o["memory_store_id"] for o in self.get(dream_id)["outputs"] or []
+                   if o.get("type") == "memory_store"]
+        if not outputs:
+            raise ValueError(f"dream {dream_id} has no output store to continue")
+        return outputs[0]
 
     def _restore_point(self, store: dict, dream_id: str, records: Path) -> dict:
         """Mark the state an in-place dream starts from: record pending direct edits, then tag

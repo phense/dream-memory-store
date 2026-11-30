@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import adapters
 from .config import paths as get_paths
-from .dream import MAX_SESSIONS, DreamOptions, Dreams
+from .dream import DreamOptions, Dreams
 from .mount import Mount, claude_commit, claude_permissions, claude_session_start, mount_note
 from .sessions import Sessions
 from .store import StoreError, Stores
@@ -152,6 +152,9 @@ def build_parser() -> argparse.ArgumentParser:
     g = s.add_mutually_exclusive_group()
     g.add_argument("--wait", action="store_true", help="run now and wait")
     g.add_argument("--detach", action="store_true", help="run in the background")
+    s = dr.add_parser("run-chain", help="run pending dreams one after another, stopping at the"
+                                        " first that does not complete")
+    s.add_argument("dreams", nargs="+")
     s = dr.add_parser("prune-records", help="delete store-before/ and inputs/ of dreams that"
                                             " ended more than N days ago")
     s.add_argument("--older-than-days", type=int, default=30)
@@ -289,6 +292,25 @@ def detach(dream: dict, home: Path, *command: str) -> dict:
     return {**dream, "log": str(log)}
 
 
+def chain_result(dreams: list[dict]) -> dict:
+    """``{"dreams": [...]}``; after a stop also ``next``: how to continue the chain."""
+    result: dict = {"dreams": dreams}
+    for n, dream in enumerate(dreams):
+        if dream["status"] not in ("completed", "pending"):
+            rest = [d["id"] for d in dreams[n + 1:] if d["status"] == "pending"]
+            result["next"] = [f"dms dream resume {dream['id']} --wait"]
+            if rest:
+                result["next"].append("dms dream run-chain " + " ".join(rest))
+            break
+    return result
+
+
+def run_chain_now(dreams: Dreams, dream_ids: list[str]) -> int:
+    done = dreams.run_chain(dream_ids, progress=lambda m: print(m, file=sys.stderr))
+    out(chain_result(done))
+    return 0 if all(d["status"] == "completed" for d in done) else 1
+
+
 def run_now(dreams: Dreams, dream_id: str) -> int:
     done = dreams.run(dream_id, progress=lambda m: print(m, file=sys.stderr))
     out(done)
@@ -310,8 +332,17 @@ def cmd_dream(args, dreams: Dreams, home: Path):
             ids_ += [s.strip() for s in args.sessions.split(",") if s.strip()]
         if args.sessions_file:
             ids_ += [s.strip() for s in Path(args.sessions_file).read_text().split() if s.strip()]
-        dream = dreams.create(args.store, ids_, model=args.model, instructions=args.instructions,
-                              options=dream_options(args))
+        chain = dreams.create_chain(args.store, ids_, model=args.model,
+                                    instructions=args.instructions, options=dream_options(args))
+        if len(chain) > 1:  # more than 100 sessions
+            chain_ids = [d["id"] for d in chain]
+            if args.wait:
+                return run_chain_now(dreams, chain_ids)
+            if args.detach:
+                log = detach(chain[0], home, "dream", "run-chain", *chain_ids)["log"]
+                return out({"dreams": chain, "log": log})
+            return out({"dreams": chain, "run": "dms dream run-chain " + " ".join(chain_ids)})
+        dream = chain[0]
         if args.wait:
             return run_now(dreams, dream["id"])
         if args.detach:
@@ -326,6 +357,8 @@ def cmd_dream(args, dreams: Dreams, home: Path):
         return run_now(dreams, dream["id"])
     if a == "run":
         return run_now(dreams, args.dream)
+    if a == "run-chain":
+        return run_chain_now(dreams, args.dreams)
     if a == "prune-records":
         return out(dreams.prune_records(args.older_than_days, dry_run=args.dry_run))
     if a == "get":
@@ -364,18 +397,18 @@ def cmd_nightly(args, home: Path, stores: Stores, sessions: Sessions, dreams: Dr
         result = sessions.import_source(source, since=since.timestamp(), project=args.project)
         new += result["sessions"]
         print(f"{source}: {result['counts']}", file=sys.stderr)
-    done = True
-    results = []
-    for i in range(0, len(new), MAX_SESSIONS):
-        batch = new[i:i + MAX_SESSIONS]
+    finished: list[dict] = []
+    if new:
         opts = DreamOptions(analyzer_model=args.model, organizer_model=args.model,
                             parallel=args.parallel, organize_every=args.organize_every,
                             in_place=True)
-        dream = dreams.create(store["id"], batch, model=args.model,
-                              instructions=args.instructions, options=opts)
-        dream = dreams.run(dream["id"], progress=lambda m: print(m, file=sys.stderr))
-        results.append({k: dream[k] for k in ("id", "status", "usage", "error")})
-        done = done and dream["status"] == "completed"
+        chain = dreams.create_chain(store["id"], new, model=args.model,
+                                    instructions=args.instructions, options=opts)
+        finished = dreams.run_chain([d["id"] for d in chain],
+                                    progress=lambda m: print(m, file=sys.stderr),
+                                    cancel_rest=True)  # the next night takes them again
+    results = [{k: d[k] for k in ("id", "status", "usage", "error")} for d in finished]
+    done = all(d["status"] == "completed" for d in finished)
     state["last_run"] = (started if done else since).isoformat()
     state_file.write_text(json.dumps(state, indent=1))
     out({"since": iso(since), "sessions": len(new), "dreams": results})
