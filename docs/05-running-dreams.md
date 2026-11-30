@@ -275,6 +275,15 @@ they would be attributed to the first analyzer group.
 Use `--in-place` once you trust the results of dreams on your sessions. Until then, the
 default output store lets you compare before and after.
 
+## Reorganize a store without new sessions
+
+`dms dream organize --store team-wiki` runs only the final organizer pass over the store, in
+place, and records it as a dream like any other (git commit, tag `dream/<id>`). Use it after
+changing instructions, or to give an index that has grown past 20 KB its levels without
+waiting for new sessions. `--instructions`, `--model` and `--detach` work as in
+`dms dream create`. This command has no counterpart in the Dreams API, which always takes
+sessions.
+
 ## Dream every night
 
 `dms nightly` imports the sessions that changed since its last successful run and dreams

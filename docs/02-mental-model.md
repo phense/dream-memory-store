@@ -76,6 +76,12 @@ grouped by topic, each line a `[[link]]` with one sentence on what the file cove
 read it first and then open only the files they need. Memories link to each other the same
 way, so an agent can follow a topic from one file to the next.
 
+When a store grows, its index grows with it, and an index of a few hundred entries costs an
+agent more to read than the answer it is looking for. Once the root `_index.md` passes
+20 KB, the final organizer pass of the next dream is asked to give the index levels: the root
+becomes a short list of groups, and each group gets its own `<group>/_index.md` with one line
+per file. Which groups make sense is the organizer's decision, not a fixed layout.
+
 Alongside the files, the store keeps records you do not see in the directory: a version for
 every change, with who made it, and a git repository with one commit per completed change.
 [History, rollback and redaction](07-history-and-recovery.md) explains them.

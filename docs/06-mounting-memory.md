@@ -59,8 +59,11 @@ repeat `--store` up to
 ### What the mount note contains
 
 The mount note opens with one paragraph that tells the agent to read the stores with its file
-tools, to start with each store's `_index.md`, and to re-check dated facts before acting on
-them. Then it lists each store with its name, absolute mount path, access, and description.
+tools, to start with each store's `_index.md` (or, in a store with group indexes, with the
+group that fits), and to re-check dated facts before acting on them. Then it lists each store
+with its name, absolute mount path, access, description, and an index line such as
+`Index: _index.md, 587 entries, 127 KB (large: grep it, do not read it whole)`. Above 20 KB the
+agent is told to search the index with Grep instead of reading it whole.
 A `read_only` store gets the line "Do not write to this directory; changes reach it only
 through dreaming."
 

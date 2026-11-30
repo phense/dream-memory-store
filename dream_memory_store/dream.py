@@ -167,9 +167,16 @@ class Dreams:
     # --- resource -------------------------------------------------------------------------
 
     def create(self, store: str, session_ids: list[str], model: str = "sonnet",
-               instructions: str = "", options: DreamOptions | None = None) -> dict:
+               instructions: str = "", options: DreamOptions | None = None,
+               organize_only: bool = False) -> dict:
+        """A dream over 1-100 sessions; ``organize_only`` (a local extension) takes none and
+        runs only the final organizer pass, in place."""
         opts = options or DreamOptions(analyzer_model=model, organizer_model=model)
-        if not 1 <= len(session_ids) <= MAX_SESSIONS:
+        if organize_only:
+            if session_ids:
+                raise ValueError("an organize-only dream takes no sessions")
+            opts.in_place, opts.final_organize = True, True
+        elif not 1 <= len(session_ids) <= MAX_SESSIONS:
             raise ValueError(f"a dream takes 1 to {MAX_SESSIONS} sessions, got {len(session_ids)}")
         source = self.stores.get(store)
         if source["archived_at"]:
@@ -389,6 +396,8 @@ class Dreams:
             message = (
                 f"Your assigned transcript file: {path}\n"
                 f"The shared memory directory: {mem_dir}\n"
+                "If the root _index.md points to group index files (<group>/_index.md), add your"
+                " index entries to the matching group index instead of the root.\n"
                 f"Every memory file you read or write lies inside {mem_dir}/; start every path"
                 " with that prefix.\n"
                 "When you are done, reply with only the JSON object {\"summary\": \"...\"}."
@@ -412,6 +421,7 @@ class Dreams:
             message = (f"The memory directory is {mem_dir}. All analyzers have finished. "
                        "Organize the whole directory as your instructions describe. Every path"
                        f" you read or write starts with {mem_dir}/.")
+            message += index_budget_note(mem_dir)
         else:
             listing = "\n".join(scope[:400])
             message = (
@@ -467,11 +477,43 @@ class Dreams:
 
     @staticmethod
     def _count_index(mem_dir: Path) -> int | None:
-        index = mem_dir / "_index.md"
-        if not index.exists():
+        """Index entries for memory files, across the root and any group indexes."""
+        indexes = sorted(Path(mem_dir).rglob("_index.md"))
+        if not indexes:
             return None
-        return sum(1 for line in index.read_text(encoding="utf-8").splitlines()
-                   if line.lstrip("-* ").startswith("[["))
+        count = 0
+        for index in indexes:
+            for line in index.read_text(encoding="utf-8").splitlines():
+                link = re.match(r"\s*[-*]?\s*\[\[([^\]|]+)", line)
+                if link and not link.group(1).rstrip("/").endswith("_index"):
+                    count += 1
+        return count
+
+
+
+INDEX_BUDGET_BYTES = 20_000
+
+
+def index_budget_note(mem_dir: Path) -> str:
+    """Task text for the final organizer when the root index has outgrown a quick read.
+
+    It sets a size budget, not a layout: the organizer chooses the groups itself."""
+    index = Path(mem_dir) / "_index.md"
+    if not index.exists():
+        return ""
+    size = len(index.read_bytes())
+    if size <= INDEX_BUDGET_BYTES:
+        return ""
+    return (
+        f"\n\nThe root _index.md is {size // 1000} KB, too large for an agent to read whole. In"
+        " this pass, give the index levels, choosing the grouping yourself: the root _index.md"
+        " becomes a short catalog (under about 8 KB) with one line per group, each linking to"
+        " that group's own index file (for example [[<group>/_index]]) with one sentence on what"
+        " the group covers; each group index lists its memory files, one line each, as your"
+        " instructions describe for _index.md. Every memory file must be reachable from the root"
+        " in two steps. This replaces the one-line-per-file rule for the root index only; group"
+        " folders may stay as they are or follow the grouping."
+    )
 
 
 def dream_id_store(dreams: Dreams, dream_id: str) -> str:

@@ -151,6 +151,7 @@ Dreams.
 | | `--no-limit-wait` | off | On a Claude usage limit, fail the agent at once instead of waiting for the reset and retrying. |
 | | `--wait` | off | Run the dream now and print the finished dream. |
 | | `--detach` | off | Start the dream in a background process; the printed dream gains a `log` path, `records/<dream>.log`. |
+| `dms dream organize` | `--store STORE` (required), `--model`, `--instructions`, `--detach` | `sonnet` | Creates and runs an organize-only dream: no sessions, in place, only the final organizer pass. Exit code 1 unless it completes. |
 | `dms dream run <dream>` | | | Runs a `pending` dream in the foreground and prints the finished dream. |
 | `dms dream get <dream>` | | | Prints the dream. |
 | `dms dream list` | `--all` | off | Dreams newest first. Without `--all`, archived dreams are left out. |

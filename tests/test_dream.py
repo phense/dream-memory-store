@@ -173,3 +173,36 @@ def test_dream_waits_for_usage_limit_and_retries(home, setup, monkeypatch):
     assert done["status"] == "completed", done["error"]
     assert done["report"]["inputs_processed"] == 2
     assert any("usage limit reached" in m for m in messages)
+
+
+def test_mount_note_names_index_size_and_flags_large_ones(home):
+    from dream_memory_store.mount import LARGE_INDEX_BYTES, Mount, index_line, mount_note
+    stores = Stores(home)
+    small, big = stores.create("small"), stores.create("big")
+    stores.create_memory(small["id"], "/_index.md", "## a\n- [[x]] — x\n")
+    stores.create_memory(big["id"], "/_index.md",
+                         "## a\n" + "- [[p]] — " + "y" * (LARGE_INDEX_BYTES + 10) + "\n")
+    assert index_line(small["mount_path"]) == "  Index: _index.md, 1 entries, 1 KB"
+    assert "large: grep it" in index_line(big["mount_path"])
+    note = mount_note(stores, [Mount("small"), Mount("big")])
+    assert note.count("Index: _index.md") == 2 and "Grep it" in note
+
+
+def test_organize_only_dream_gets_index_budget_note(home, setup):
+    from dream_memory_store.dream import INDEX_BUDGET_BYTES
+    stores, _, store, _ = setup
+    stores.create_memory(store["id"], "/_index.md", "## a\n" + "- [[x]] — " + "z" * (INDEX_BUDGET_BYTES + 5) + "\n")
+    runner = FakeRunner()
+    dreams = Dreams(home, runner=runner)
+    dream = dreams.create(store["id"], [], organize_only=True)
+    assert dream["options"]["in_place"] is True
+    done = dreams.run(dream["id"], progress=lambda m: None)
+    assert done["status"] == "completed", done["error"]
+    assert len(runner.calls) == 1 and "give the index levels" in runner.calls[0]["message"]
+
+
+def test_index_counting_spans_group_indexes(tmp_path):
+    (tmp_path / "net").mkdir()
+    (tmp_path / "_index.md").write_text("## Groups\n- [[net/_index]] — network\n")
+    (tmp_path / "net" / "_index.md").write_text("## net\n- [[vlan]] — v\n- [[dns]] — d\n")
+    assert Dreams._count_index(tmp_path) == 2
