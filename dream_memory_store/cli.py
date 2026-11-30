@@ -235,6 +235,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--project", action="append",
                    help="only sessions whose project path contains this; repeat or separate"
                         " with commas for several projects")
+    s.add_argument("--exclude-project", action="append",
+                   help="skip sessions whose project path contains this, e.g. a subfolder"
+                        " where tools run claude -p; repeat or separate with commas")
     s.add_argument("--since", help="override the window start (default: last run, else 24h)")
     s.add_argument("--model", default=os.environ.get("DMS_MODEL", "sonnet"))
     s.add_argument("--instructions", default="")
@@ -461,10 +464,13 @@ def cmd_nightly(args, home: Path, stores: Stores, sessions: Sessions, dreams: Dr
         else started - timedelta(days=1))
     projects = [p.strip() for value in (args.project or []) for p in value.split(",")
                 if p.strip()] or [None]
+    excludes = [p.strip() for value in (args.exclude_project or []) for p in value.split(",")
+                if p.strip()]
     new: list[str] = []
     for source in [s.strip() for s in args.source.split(",") if s.strip()]:
         for project in projects:
-            result = sessions.import_source(source, since=since.timestamp(), project=project)
+            result = sessions.import_source(source, since=since.timestamp(), project=project,
+                                            exclude=excludes or None)
             new += [sid for sid in result["sessions"] if sid not in new]
             label = f"{source} ({project})" if project else source
             print(f"{label}: {result['counts']}", file=sys.stderr)

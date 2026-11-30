@@ -137,3 +137,18 @@ def test_session_registry_updates_in_place(home, tmp_path):
     r3 = sessions.import_source("text", [str(f)])
     assert r3["counts"]["updated"] == 1 and r3["sessions"] == r1["sessions"]
     assert "second" in sessions.text(r1["sessions"][0])
+
+
+def test_import_skips_excluded_projects(home, tmp_path, monkeypatch):
+    from dream_memory_store import adapters
+    from dream_memory_store.adapters import Adapter
+    rows = {"a": "/w/app", "b": "/w/app/.notes", "c": "/w/other"}
+    files = []
+    for name, cwd in rows.items():
+        files.append(str(write_jsonl(tmp_path / f"{name}.jsonl", [
+            {"type": "user", "sessionId": name, "cwd": cwd, "timestamp": "2026-11-01T10:00:00Z",
+             "message": {"role": "user", "content": f"hello {name}"}}])))
+    monkeypatch.setitem(adapters.ADAPTERS, "claude-code", Adapter(
+        "claude-code", "test", lambda since: files, claude_code.load))
+    result = Sessions(home).import_source("claude-code", project="/w/app", exclude=["/.notes"])
+    assert result["counts"]["created"] == 1 and result["counts"]["skipped"] == 2
