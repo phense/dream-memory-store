@@ -260,7 +260,7 @@ stores.create_memory(store["id"], "/notes/deploy.md", "Deploy with make release.
 
 | Name | Signature | Returns |
 |---|---|---|
-| `paths` | `paths(home: Path \| None = None) -> Paths` | `Paths` for `home` or `default_home()`, directories created. |
+| `paths` | `paths(home: Path \| None = None) -> Paths` | `Paths` for `home` or `default_home()`, made absolute with `~` expanded and symlinks resolved, directories created. |
 | `default_home` | `default_home() -> Path` | `$DMS_HOME` or `~/.local/share/dream-memory-store`. |
 | `Paths` | frozen dataclass `Paths(home: Path)` | Properties `db`, `memory_root`, `sessions`, `records`, `git_root`, `locks`; method `ensure() -> Paths`. |
 
@@ -394,6 +394,7 @@ organizer_model=model)`. Otherwise the analyzers and organizer run on the models
 | `organized`, `index_entries`, `changes` | Outcome of the final organizer pass, as the organizer reported it. |
 | `stubs_removed` | Paths of deleted `MOVED TO` stubs. |
 | `index_entries_counted` | Entries counted in `_index.md`; null if the file is missing. |
+| `denials` | `[{"agent", "tool", "input"}]`: each refused tool call, `agent` as `analyzer-<NNN>-<session>` or `organizer-<label>`, `input` cut to 300 characters; at most 100 (`dream.MAX_REPORTED_DENIALS`). Missing in reports from before this field. |
 | `restore_point` | In-place dreams only. `{"type": "git_tag", "tag": "pre-dream/<id>", "commit", "change"}`, where `change` is the `memchg_…` id at the tag, or `{"type": "snapshot", "path"}` when the store was copied to `store-before/`. |
 
 ### Mounts (`dream_memory_store.mount`)

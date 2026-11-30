@@ -67,4 +67,7 @@ def default_home() -> Path:
 
 
 def paths(home: Path | None = None) -> Paths:
-    return Paths(Path(home) if home else default_home()).ensure()
+    """The layout under ``home`` (or ``default_home()``), as an absolute path with symlinks
+    resolved: agents and git get the same paths the permission rules name, also for a
+    relative ``--home``."""
+    return Paths((Path(home) if home else default_home()).expanduser().resolve()).ensure()

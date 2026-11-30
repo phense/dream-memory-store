@@ -173,7 +173,8 @@ agent fails at once instead.
 
 In a good result, `report.inputs_processed` equals `report.inputs_expected`,
 `report.failures` is empty, `report.organized` is `true` and `usage.permission_denials` is
-`0`. `report.changes` lists what the organizer merged, renamed or fixed, and
+`0`; otherwise `report.denials` lists the refused calls (see
+[Troubleshooting T-03](10-troubleshooting.md#t-03-the-dream-report-shows-permission-denials)). `report.changes` lists what the organizer merged, renamed or fixed, and
 `report.stubs_removed` the stub files that were cleaned up. Contradictions the organizer
 could not settle appear in the files as lines starting with `CONFLICT:`; search for them with
 `grep -r "CONFLICT:" <output mount_path>`.
