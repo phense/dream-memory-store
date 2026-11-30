@@ -140,7 +140,7 @@ adjust the options in the table below and run the small domain again in a fresh 
 | `--organize-every` | `40` | scoped organizer pass after this many changed memories |
 
 These defaults come from the measured run: group size 8, a scoped organizer every 40 changed
-memories, three analyzers at a time. It ran on a small cloud machine with 4 GB of memory, as
+memories, three analyzers at a time. It ran on a small cloud machine with 8 GB of memory, as
 three script runs in parallel, each over its own list of domains; with nine agents running at
 the same time the load stayed around 0.6. The whole migration took more than one 5-hour usage
 window of a Claude subscription; dreams wait for the reset (see
