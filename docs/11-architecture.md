@@ -70,13 +70,13 @@ graph LR
 | `mount.py` | The mount note, the Claude Code hooks and the permission snippet. |
 | `install.py` | `dms install --claude`: merges the hooks and permission rules into a Claude Code `settings.json` and removes them again. |
 | `doctor.py` | `dms doctor`: checks the Claude CLI, login, git, disk space, every store and stale dreams. |
+| `evaluate.py` | `dms eval`: isolated agents answer a questions file from the stores (and optionally agentic-rag), a judge scores them, and each run is appended to `eval/history.jsonl`. |
 | `cli.py` | The `dms` command line, including `nightly`. |
 | `prompts/` | Anthropic's cookbook prompts, unchanged. `analyzer_system.md` and `organizer_system.md` are used; `lead_system.md` and `work_request.md` ship for reference and are not loaded. |
 
 Two scripts sit outside the package: `scripts/migrate_agentic_rag.py` (see
 [Migrating from agentic-rag](09-migrating-from-agentic-rag.md)) and `scripts/eval/compare.py`,
-which asks the same questions of agentic-rag and of the stores and has a judge score the
-answers.
+a wrapper that runs `dms eval` from a checkout.
 
 ### Data flow of a dream
 

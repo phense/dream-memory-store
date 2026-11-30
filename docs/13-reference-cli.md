@@ -22,7 +22,7 @@ same. Every command prints JSON on standard output unless the table says otherwi
 lines of a running dream go to standard error.
 
 ```text
-dms [--home HOME] {store,git,memory,version,session,dream,mount-note,hook,install,doctor,search,nightly} ...
+dms [--home HOME] {store,git,memory,version,session,dream,mount-note,hook,install,doctor,search,eval,nightly} ...
 ```
 
 A store argument (`<store>`) accepts the store's id (`memstore_…`), its slug or its name. A
@@ -299,6 +299,30 @@ the login check sees what a dream sees.
 |---|---|---|---|
 | `dms search <store> <query>` | `--limit N` | `10` | Ranks the store's `.md` files for a person: each query word longer than two characters scores one point per occurrence in the file and five if it appears in the file name. Prints `[{"path", "score"}]`, highest first. Agents use their own Grep instead. |
 
+## eval
+
+Scores how well the stores answer a questions file, and keeps a history of the scores.
+
+| Command | Arguments and options | Default | What it does and prints |
+|---|---|---|---|
+| `dms eval` | `--questions FILE` | required | A JSON list of `{"id", "domain", "question", "facts"}`. Every question is answered by one isolated agent per system and run, then graded by a judge agent that counts the `facts` the answer states. Prints `{"summary": {<system>: {...}}, "out", "history"}`. |
+| | `--store-map MAP` | none | `domain=store,…`: the store for a domain. Without an entry, the store whose name, slug or id equals the domain. The store named `general` (or mapped as `general`) is mounted next to it if it exists. A domain without a store fails with `not_found` before any agent runs. |
+| | `--systems LIST` | `dms` | Comma-separated: `dms` (the stores, Read, Glob and Grep scoped to their directories) and `rag` (an agentic-rag MCP server, read-only). Other names fail with `ValueError`. |
+| | `--runs N` | `1` | Answers per question and system. |
+| | `--parallel N` | `3` | Answers at the same time. |
+| | `--model MODEL` | `$DMS_MODEL`, else `sonnet` | Model of the answering agents and the judge. |
+| | `--persona TEXT` | `You are an assistant.` | First sentence of the answer prompt. |
+| | `--mcp-python PYTHON` | `python3` | Interpreter that can import `agentic_rag`; only for `rag`. |
+| | `--resume FILE` | none | An earlier results file: answers that succeeded and were graded are kept, the others run again. |
+| | `--out FILE` | `DMS_HOME/eval/results-<YYYYMMDDTHHMMSSZ>.json` | Results file: `{"summary", "results", "history"}`, `results` with every answer and grade. |
+| `dms eval history` | `--store STORE` | all runs | The lines of `DMS_HOME/eval/history.jsonl`, oldest first: `{"timestamp", "questions", "stores": [{"slug", "head", "memory_count"}], "scores": {<system>: mean_score}, "change": {<system>: difference to the previous listed line}, "mean_cost_usd"}`. `head` is shortened to 12 characters. `--store` keeps the runs that included that store; a slug of a deleted store works too. |
+
+Per system the summary holds `answers`, `mean_score` (share of key facts stated, 0 to 1),
+`contradictions`, `mean_cost_usd`, `mean_input_tokens`, `mean_seconds`, `mean_turns` and
+`not_found` (answers containing `not found` or `nicht gefunden`). Progress lines go to
+standard error. `python3 scripts/eval/compare.py [--home HOME] <options>` runs `dms eval`
+with the same options from a checkout.
+
 ## nightly
 
 Imports new sessions and dreams over them in place.
@@ -313,6 +337,7 @@ Imports new sessions and dreams over them in place.
 | `--instructions TEXT` | `""` | Dream preferences. |
 | `--organize-every N` | `0` | As in `dms dream create`. |
 | `--parallel N` | `$DMS_PARALLEL`, else `4` | As in `dms dream create`. |
+| `--eval-questions FILE` | none | After a night with new sessions whose dreams all completed, run `dms eval` with this file, the night's `--model` and otherwise the defaults. Domains that name no store use the nightly store. The result is added to the output as `eval`; an error there is reported as `{"error"}` and does not change the exit code. |
 
 Group size (20) and agent timeout (1800 seconds) keep their defaults. New and changed
 sessions are dreamed over in place as a chain of dreams of at most 100 sessions each (see
@@ -320,7 +345,7 @@ sessions are dreamed over in place as a chain of dreams of at most 100 sessions 
 dreams after it are canceled. The start time of a run is saved in
 `<DMS_HOME>/nightly-<slug>.json` only when every dream completed, so a failed night keeps its
 window for the next run. Prints `{"since", "sessions", "dreams": [{"id", "status", "usage",
-"error"}]}` with every dream of the chain.
+"error"}]}` with every dream of the chain, plus `eval` with `--eval-questions`.
 
 ## Errors and exit codes
 
@@ -339,7 +364,7 @@ window for the next run. Prints `{"since", "sessions", "dreams": [{"id", "status
 | `precondition_failed` | `--precondition` does not match the memory's `content_sha256`. |
 | `memory_limit_exceeded` | The write would take the store over 10,000 memories. |
 | `KeyError` | Unknown session, dream or source. |
-| `ValueError` | Dream rule broken: session count, archived input store, wrong status for run, resume, cancel or archive; a source without discovery and no `refs`; an access other than `read_only` or `read_write`, or more than 8 stores, in `--store`; `dms install` without `--store`, or with `--store` and `--uninstall`; a Claude settings file that is not valid JSON or has the wrong shape. |
+| `ValueError` | Dream rule broken: session count, archived input store, wrong status for run, resume, cancel or archive; a source without discovery and no `refs`; an access other than `read_only` or `read_write`, or more than 8 stores, in `--store`; `dms eval` without `--questions`, with an unknown system, or with a question that lacks a field; `dms install` without `--store`, or with `--store` and `--uninstall`; a Claude settings file that is not valid JSON or has the wrong shape. |
 
 ## Limits and defaults
 

@@ -43,6 +43,8 @@ variable change it. The directories are created on first use.
 | `git/<slug>.git` | `git/` is `0700` | The store's git repository; its work tree is `memory/<slug>/`. Tags: `dream/<dream-id>` on the result of a completed dream, `pre-dream/<dream-id>` on the state an in-place dream started from. A shared store has the remote `origin` and, after a pull, `refs/remotes/origin/main`. During a rebuild `<slug>.git.rebuild` and `<slug>.git.old` exist briefly. |
 | `locks/<memstore-id>.lock` | | File locked with `flock` while a store is written. |
 | `nightly-<slug>.json` | | `{"last_run": "<ISO time>"}` of the last fully completed `dms nightly`. |
+| `eval/history.jsonl` | | One JSON line per `dms eval` run, see [Eval history](#eval-history). |
+| `eval/results-<YYYYMMDDTHHMMSSZ>.json` | | Results of a `dms eval` run without `--out`: `{"summary", "results", "history"}`. |
 
 Outside `DMS_HOME`, the agent runner reads `~/.config/dream-memory-store/claude-oauth-token`
 if it exists (see [Environment variables](#environment-variables)). `dms install --claude`
@@ -175,12 +177,24 @@ Index `changes_by_store` on `(store_id, created_at)`.
 | `error` | text | JSON `{"type", "message"}` or null. |
 | `pid` | integer | Process running the dream; cleared at the end. |
 
+## Eval history
+
+Each `dms eval` run appends one line to `eval/history.jsonl`:
+
+| Field | Meaning |
+|---|---|
+| `timestamp` | End of the run, UTC, ISO 8601 with `Z`. |
+| `questions`, `question_count` | File name of the questions file and its number of questions. |
+| `runs`, `model` | As given. |
+| `stores` | `[{"slug", "head", "memory_count"}]` of every store the `dms` system read, with its git HEAD at the end of the run. Empty for a `rag`-only run. |
+| `summary` | Per system: `answers`, `mean_score`, `contradictions`, `mean_cost_usd`, `mean_input_tokens`, `mean_seconds`, `mean_turns`, `not_found`. |
+
 ## Environment variables
 
 | Variable | Read by | Effect |
 |---|---|---|
 | `DMS_HOME` | `config.default_home` | Data directory. Default `~/.local/share/dream-memory-store`. |
-| `DMS_MODEL` | `dms dream create`, `dms nightly` | Default of `--model`. Default `sonnet`. |
+| `DMS_MODEL` | `dms dream create`, `dms nightly`, `dms eval` | Default of `--model`. Default `sonnet`. |
 | `DMS_PARALLEL` | `dms dream create`, `dms nightly` | Default of `--parallel`. Default `4`. |
 | `DMS_CLAUDE_BIN` | runner | Path of the Claude Code CLI. Default: `claude` on `PATH`. |
 | `DMS_USE_API_KEY` | runner | `1` keeps `ANTHROPIC_API_KEY` in the agents' environment. Otherwise it is removed so the local Claude login is used. |
@@ -421,6 +435,23 @@ when neither `--home` nor `DMS_HOME` is given.
 | `pid_alive` | `pid_alive(pid) -> bool` | |
 
 Thresholds: `MIN_FREE_BYTES` (1 GB) and `WARN_MEMORIES` (9,000).
+
+### Evaluation (`dream_memory_store.evaluate`)
+
+| Name | Signature | Returns |
+|---|---|---|
+| `Evaluator` | `Evaluator(paths, stores=None, runner=run_claude)` | `runner(system, message, model, extra, cwd) -> dict` answers and grades; tests pass a fake |
+| `Evaluator.run` | `run(questions: list[dict], opts: EvalOptions, resume: dict \| None = None, questions_name: str = "", progress=print)` | `{"summary", "results", "history"}`; appends the history line |
+| `Evaluator.history` | `history(store: str \| None = None)` | the rows `dms eval history` prints |
+| `Evaluator.domain_stores` | `domain_stores(domain, opts)` | the store dicts the `dms` system mounts for a domain |
+| `evaluate_file` | `evaluate_file(paths, stores, questions_file, opts, *, resume_file=None, out_file=None, runner=run_claude, progress=None)` | `{"summary", "out", "history"}`; writes the results file |
+| `run_claude` | `run_claude(system, message, model, extra, cwd) -> dict` | one isolated `claude -p` call: `ok`, `answer`, `error`, `cost_usd`, `turns`, `input_tokens`, `output_tokens`, `seconds`, `denials` |
+| `load_questions`, `parse_store_map`, `summarize` | | helpers |
+
+`EvalOptions` fields: `systems` (`["dms"]`), `runs` (`1`), `parallel` (`3`), `model`
+(`"sonnet"`), `persona` (`"You are an assistant."`), `mcp_python` (`"python3"`),
+`store_map` (`{}`), `default_store` (`None`; the store for domains that name none, set by
+`dms nightly`).
 
 ### Runner (`dream_memory_store.runner`)
 
