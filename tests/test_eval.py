@@ -168,7 +168,8 @@ def test_nightly_runs_eval_after_completed_night(home, stores, tmp_path, capsys,
     monkeypatch.setattr(cli, "Dreams", lambda paths: Dreams(paths, runner=FakeRunner()))
     questions = write_questions(tmp_path, [{**q, "domain": "anything"} for q in QUESTIONS])
 
-    def fake_import(self, source, refs=None, since=None, project=None, limits=None):
+    def fake_import(self, source, refs=None, since=None, project=None, limits=None,
+                    exclude=None):
         return orig(self, "text", [str(notes)])
     from dream_memory_store.sessions import Sessions
     orig = Sessions.import_source

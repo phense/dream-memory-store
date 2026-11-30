@@ -430,7 +430,9 @@ dms nightly --store team-wiki --source claude-code,codex --project my-app
 - **Sources.** `--source` defaults to `claude-code,codex,agy`. `--project` skips sessions
   without a project path, which includes all Antigravity sessions; leave `agy` out when you
   filter by project. Several projects can feed one store:
-  `--project my-app,my-lib` or `--project my-app --project my-lib`.
+  `--project my-app,my-lib` or `--project my-app --project my-lib`. `--exclude-project`
+  leaves out sessions below such a path, for example `--exclude-project my-app/.cache`
+  when a tool starts its own `claude -p` sessions there.
 - **Batches.** More than 100 new sessions become a chain of dreams of up to 100 each, as with
   `dms dream create`. Every dream runs in place, with a group size of 20 and the same model
   for analyzers and organizer. `--model`, `--instructions`, `--organize-every` and

@@ -95,8 +95,13 @@ class Sessions:
 
     def import_source(self, source: str, refs: list[str] | None = None,
                       since: float | None = None, project: str | None = None,
-                      limits: Limits | None = None) -> dict:
-        """Import sessions of one source: given references, or everything ``discover`` finds."""
+                      limits: Limits | None = None,
+                      exclude: list[str] | None = None) -> dict:
+        """Import sessions of one source: given references, or everything ``discover`` finds.
+
+        ``project`` keeps only sessions whose project path contains it; ``exclude`` skips
+        sessions whose project path contains any of its entries.
+        """
         adapter = adapters.get(source)
         if not refs:
             if adapter.discover is None:
@@ -114,6 +119,9 @@ class Sessions:
                 continue
             for t in transcripts:
                 if project and project.replace("*", "") not in (t.project or ""):
+                    counts["skipped"] += 1
+                    continue
+                if exclude and any(e and e in (t.project or "") for e in exclude):
                     counts["skipped"] += 1
                     continue
                 session, state = self.add(t, limits)
