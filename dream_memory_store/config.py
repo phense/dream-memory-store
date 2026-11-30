@@ -54,11 +54,16 @@ class Paths:
         return self
 
 
+def builtin_home() -> Path:
+    """The data directory when neither ``--home`` nor ``DMS_HOME`` is given."""
+    return Path.home() / ".local" / "share" / "dream-memory-store"
+
+
 def default_home() -> Path:
     value = os.environ.get("DMS_HOME")
     if value:
         return Path(value).expanduser()
-    return Path.home() / ".local" / "share" / "dream-memory-store"
+    return builtin_home()
 
 
 def paths(home: Path | None = None) -> Paths:

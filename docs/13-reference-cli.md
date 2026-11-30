@@ -22,7 +22,7 @@ same. Every command prints JSON on standard output unless the table says otherwi
 lines of a running dream go to standard error.
 
 ```text
-dms [--home HOME] {store,git,memory,version,session,dream,mount-note,hook,search,nightly} ...
+dms [--home HOME] {store,git,memory,version,session,dream,mount-note,hook,install,doctor,search,nightly} ...
 ```
 
 A store argument (`<store>`) accepts the store's id (`memstore_…`), its slug or its name. A
@@ -226,6 +226,70 @@ otherwise with 1; the output's `status` and `error` say why.
 The text of the preload file becomes the mount's instructions. Instructions longer than 4,096
 characters are cut and end with `[... cut at 4,096 characters ...]`.
 
+## install
+
+Writes the hooks and permission rules for mounted stores into a Claude Code settings file.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--claude` | required | The target. Claude Code is the only one so far. |
+| `--store SPEC` | required unless `--uninstall`; repeatable | A [mount specification](#mount-specification). Every run lists all stores: it replaces what an earlier run wrote. |
+| `--scope user\|project` | `user` | `user` writes `~/.claude/settings.json`, `project` writes `<dir>/.claude/settings.json`. |
+| `--project-dir DIR` | current directory | The project directory for `--scope project`. |
+| `--settings FILE` | none | Write this file instead; overrides `--scope`. |
+| `--dry-run` | off | Print the result, change nothing. |
+| `--uninstall` | off | Remove only the entries `dms install` wrote. Takes no `--store`. |
+
+What it writes:
+
+| Key | Entry |
+|---|---|
+| `hooks.SessionStart` | `{"hooks": [{"type": "command", "command": "<dms> hook claude-session-start --store …"}]}` with every `--store`. |
+| `hooks.Stop` | The same with `hook claude-commit` and only the `read_write` stores; left out when there is none. |
+| `permissions.additionalDirectories`, `permissions.allow`, `permissions.deny` | The entries of `dms hook claude-permissions` for the same stores, appended to the existing lists. Empty lists are not created. |
+
+`<dms>` is the absolute path of the running `dms` script, or the absolute path of the Python
+interpreter followed by `-m dream_memory_store` when `dms` was started as a module. When the
+data directory is not `~/.local/share/dream-memory-store`, `--home <absolute path>` follows.
+Arguments are quoted for the shell.
+
+`dms install` recognises its own entries by content: hook handlers whose command contains
+`dms` or `dream_memory_store` and `hook claude-session-start` or `hook claude-commit`, and
+permission entries that point into `<DMS_HOME>/memory/`. Before it adds new entries it
+removes these; a hook entry or list left empty by that removal is removed too. Every other
+key, hook and rule stays. When the result differs from the file, the file is first copied to
+`<file>.dms-backup-<YYYYMMDDTHHMMSSffffffZ>` (UTC) and then replaced. An unchanged result
+writes nothing.
+
+Prints `{"settings", "action", "changed", "dry_run", "backup"}`; an install adds `hooks`
+(the commands) and `permissions` (the rules), a dry run adds `would_write` (the whole
+resulting file), and `warnings` lists `read_write` stores whose directory is protected. An
+unknown store fails with `not_found`; a settings file whose `hooks` or `permissions` are not
+JSON objects, or whose hook event is not an array, fails with `ValueError` (exit 2).
+
+## doctor
+
+| Command | Options | What it does |
+|---|---|---|
+| `dms doctor` | `--json` | Runs the checks below and prints one line per check: `ok`, `warn` or `fail`, the check's name and a detail, then `fix: …` for `warn` and `fail`. With `--json`: `{"ok", "checks": [{"name", "status", "detail", "fix"}]}`. Exit code 1 if any check fails, else 0. |
+
+| Check | `ok` | `warn` | `fail` |
+|---|---|---|---|
+| `claude` | The CLI was found; shows its path and `claude --version`. | | Not found (`DMS_CLAUDE_BIN`, then `PATH`), or `--version` failed. |
+| `login` | `claude auth status` reports `loggedIn`, or `CLAUDE_CODE_OAUTH_TOKEN` is set, or the token file exists. | | None of these. |
+| `token file` | Only when the token file (`DMS_CLAUDE_TOKEN_FILE`, else `~/.config/dream-memory-store/claude-oauth-token`) exists: mode `600`. | Readable or writable for group or others. | |
+| `api key` | `ANTHROPIC_API_KEY` not set, or set and used because `DMS_USE_API_KEY=1`. | Set but ignored by dreams. | |
+| `git` | git found; shows `git --version`. | git missing. | |
+| `home` | `DMS_HOME` is writable. | | Not writable. |
+| `home space`, `temp space` | Free space of `DMS_HOME` and of the temporary directory. | Less than 1 GB free. | |
+| `store <slug>: git` | Repository present and `git status --porcelain` empty; shows HEAD. | No repository, git error, or uncommitted paths in the mount. | |
+| `store <slug>: memories` | Up to 9,000 memories. | More than 9,000. | 10,000 or more. |
+| `store <slug>: index` | `_index.md` up to 20 KB, or none yet. | Larger than 20 KB. | |
+| `dream <id>` | A dream recorded as `running` whose process is alive. | | A `running` dream without a live process; fix: `dms dream cancel <id> && dms dream resume <id> --wait`. |
+
+Archived stores are checked too. The calls to `claude` run with the agents' environment, so
+the login check sees what a dream sees.
+
 ## search
 
 | Command | Arguments and options | Default | What it does |
@@ -260,7 +324,7 @@ window for the next run. Prints `{"since", "sessions", "dreams": [{"id", "status
 | Exit code | When |
 |---|---|
 | `0` | Success. `dms dream create` without `--wait` returns 0 once the dream is recorded or started, whatever its later outcome. |
-| `1` | `dms dream create --wait`, `dms dream resume --wait`, `dms dream run`, `dms dream run-chain`, `dms dream organize` or `dms nightly`: a dream did not complete. `dms store delete` without `--yes`. |
+| `1` | `dms dream create --wait`, `dms dream resume --wait`, `dms dream run`, `dms dream run-chain`, `dms dream organize` or `dms nightly`: a dream did not complete. `dms store delete` without `--yes`. `dms doctor`: a check failed. |
 | `2` | A refused request, printed on standard error as `{"error": {"type": …, "message": …}}`. Invalid command-line arguments also exit with 2, with argparse's usage message instead of JSON. |
 | git's code | `dms git`. |
 
@@ -272,7 +336,7 @@ window for the next run. Prints `{"since", "sessions", "dreams": [{"id", "status
 | `precondition_failed` | `--precondition` does not match the memory's `content_sha256`. |
 | `memory_limit_exceeded` | The write would take the store over 10,000 memories. |
 | `KeyError` | Unknown session, dream or source. |
-| `ValueError` | Dream rule broken: session count, archived input store, wrong status for run, resume, cancel or archive; a source without discovery and no `refs`; an access other than `read_only` or `read_write`, or more than 8 stores, in `--store`. |
+| `ValueError` | Dream rule broken: session count, archived input store, wrong status for run, resume, cancel or archive; a source without discovery and no `refs`; an access other than `read_only` or `read_write`, or more than 8 stores, in `--store`; `dms install` without `--store`, or with `--store` and `--uninstall`; a Claude settings file that is not valid JSON or has the wrong shape. |
 
 ## Limits and defaults
 

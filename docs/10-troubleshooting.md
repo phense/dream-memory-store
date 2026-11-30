@@ -14,6 +14,21 @@ summary: Symptoms seen in real use, from failed dreams and permission denials to
 
 # Troubleshooting
 
+Run `dms doctor` first:
+
+```bash
+dms doctor
+```
+
+It checks the Claude Code CLI and its version, the login (or the token file and its mode),
+whether `ANTHROPIC_API_KEY` is set but ignored, git, whether `DMS_HOME` is writable, the free
+space there and in the temporary directory, and for every store its git repository,
+uncommitted files, memory count and the size of `_index.md`. It also finds dreams recorded
+as `running` whose process is gone. Each line starts with `ok`, `warn` or `fail`; a `warn` or
+`fail` line is followed by a `fix:` line, and the command exits with 1 if any check fails.
+`dms doctor --json` prints the same as JSON. Most entries below start from one of these
+lines.
+
 The entries are grouped by what you were doing when the problem appeared. Each one starts
 with what you see. Most problems leave your data intact: a failed dream keeps its partial
 output, and every change that was recorded is in the store's versions and git history.
@@ -125,8 +140,9 @@ restarted or the process was killed, and nothing changes.
 end. The dream record still says `running`. Files the agents had already written may be in
 the store directory without being recorded as versions.
 
-**Check this first.** Take the `pid` from `dms dream get <id>` and run `ps -p <pid>`. If no
-process is listed, the dream is no longer running.
+**Check this first.** Run `dms doctor`. A line `fail  dream <id>: recorded as running, but
+process <pid> is gone` confirms it. By hand: take the `pid` from `dms dream get <id>` and run
+`ps -p <pid>`. If no process is listed, the dream is no longer running.
 
 **Fix.**
 

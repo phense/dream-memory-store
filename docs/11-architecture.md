@@ -68,6 +68,8 @@ graph LR
 | `runner.py` | Runs one agent as an isolated `claude -p` process and returns its result, usage and cost. |
 | `dream.py` | The dream resource (create, get, list, cancel, archive) and the pipeline that runs analyzers and organizer passes. |
 | `mount.py` | The mount note, the Claude Code hooks and the permission snippet. |
+| `install.py` | `dms install --claude`: merges the hooks and permission rules into a Claude Code `settings.json` and removes them again. |
+| `doctor.py` | `dms doctor`: checks the Claude CLI, login, git, disk space, every store and stale dreams. |
 | `cli.py` | The `dms` command line, including `nightly`. |
 | `prompts/` | Anthropic's cookbook prompts, unchanged. `analyzer_system.md` and `organizer_system.md` are used; `lead_system.md` and `work_request.md` ship for reference and are not loaded. |
 

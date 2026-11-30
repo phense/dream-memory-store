@@ -35,11 +35,12 @@ agent about it.
   - `read_only`: the agent reads; only dreams change the store. This is the default.
   - `read_write`: the agent may also write into the directory, and those writes become
     versions attributed to the session.
-- `dms` must be on the `PATH` that Claude Code hooks see. If you installed it into a virtual
-  environment, use the absolute path to the `dms` executable in the hook commands below.
-- If your data directory is not the default `~/.local/share/dream-memory-store`, add
-  `--home <dir>` to every `dms` command in a hook, or make sure `DMS_HOME` is set in the
-  environment Claude Code starts from.
+- For the hand-written settings further down: `dms` must be on the `PATH` that Claude Code
+  hooks see. If you installed it into a virtual environment, use the absolute path to the
+  `dms` executable in the hook commands. If your data directory is not the default
+  `~/.local/share/dream-memory-store`, add `--home <dir>` to every `dms` command in a hook,
+  or make sure `DMS_HOME` is set in the environment Claude Code starts from.
+  `dms install --claude` does both for you.
 
 ### How a mount is written
 
@@ -82,7 +83,69 @@ dms mount-note --store team-wiki:read_only:/_pinned.md
 
 ## Steps
 
-### Claude Code: add the mount note at session start
+### Claude Code: install hooks and permissions with one command
+
+`dms install --claude` writes everything the following hand-written blocks describe into a
+Claude Code settings file: the `SessionStart` hook, the `Stop` hook for `read_write` mounts,
+and the permission rules.
+
+1. Look at the change first:
+
+   ```bash
+   dms install --claude --store team-wiki:read_only:/_pinned.md --dry-run
+   ```
+
+2. Write it:
+
+   ```bash
+   dms install --claude --store team-wiki:read_only:/_pinned.md
+   ```
+
+3. Check the setup:
+
+   ```bash
+   dms doctor
+   ```
+
+`--dry-run` prints the hook commands, the permission rules and, under `would_write`, the
+whole settings file as it would look; it changes nothing. Without it, `dms install` writes
+`~/.claude/settings.json`. With `--scope project` it writes `.claude/settings.json` in the
+current directory, or in the directory given with `--project-dir`; `--settings FILE` names
+any other file.
+
+What it writes:
+
+- A `SessionStart` hook that runs `dms hook claude-session-start` with all `--store`
+  arguments.
+- A `Stop` hook that runs `dms hook claude-commit` with the `read_write` stores, if there are
+  any.
+- The `additionalDirectories`, `allow` and `deny` rules that `dms hook claude-permissions`
+  prints for the same stores.
+
+The hook commands start with the absolute path of the `dms` you ran. If you started it as
+`python3 -m dream_memory_store`, they start with the absolute path of that Python instead. A
+data directory other than `~/.local/share/dream-memory-store` is passed with `--home`,
+because hooks do not see your shell's `DMS_HOME`.
+
+All other keys, hooks and rules in the file stay as they are. If the file existed, the old
+version is copied to `settings.json.dms-backup-<UTC time>` next to it before the change.
+`dms install` recognises its own entries: hook commands that run `dms` or
+`dream_memory_store` with `hook claude-session-start` or `hook claude-commit`, and
+permission entries that point into the data directory's `memory/` folder. A second run
+replaces them, so list every store you want mounted each time. A run that changes nothing
+writes nothing and makes no backup. To remove the entries again:
+
+```bash
+dms install --claude --uninstall
+```
+
+If a `read_write` store is protected, the output carries a warning with the
+`dms store protect <store> --writable` command that lifts the protection.
+
+The rest of this section shows the same settings written by hand, for when you want to
+place the entries yourself.
+
+### Claude Code by hand: add the mount note at session start
 
 1. Print the hook output once to check that it works:
 
@@ -118,7 +181,7 @@ dms mount-note --store team-wiki:read_only:/_pinned.md
 A new Claude Code session now starts with the mount note in its context. The agent knows the
 path but may still ask before reading it; the next block gives it read access.
 
-### Claude Code: allow reading and block writing
+### Claude Code by hand: allow reading and block writing
 
 1. Generate the permission rules for the same mounts:
 
@@ -154,7 +217,7 @@ The double slash marks an absolute path in Claude Code permission rules. A `read
 gets the two `deny` rules; a `read_write` mount gets none and no write rule either, so writes
 into it follow your usual edit permissions.
 
-### Claude Code: record what a session writes
+### Claude Code by hand: record what a session writes
 
 Use this block only for `read_write` mounts.
 

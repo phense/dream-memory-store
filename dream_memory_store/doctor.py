@@ -1,0 +1,240 @@
+"""``dms doctor``: check that this machine can run dreams and serve its stores.
+
+Each check ends ``ok``, ``warn`` or ``fail``; any ``fail`` makes ``dms doctor`` exit with 1.
+The checks cover the Claude Code CLI and its login, the API-key rule of the agent runner,
+git, free space for ``DMS_HOME`` and the temporary directory, the state of every store
+(git repository, uncommitted files, memory count, size of ``_index.md``) and dreams that
+are recorded as ``running`` although their process is gone.
+
+The calls to ``claude`` go through one injectable function, so tests run without the CLI.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from .config import Paths
+from .mount import LARGE_INDEX_BYTES
+from .runner import TOKEN_FILE, child_env, claude_binary
+from .store import MAX_MEMORIES, Stores
+
+MIN_FREE_BYTES = 1 << 30  # 1 GB
+WARN_MEMORIES = 9_000
+
+
+@dataclass
+class Check:
+    name: str
+    status: str  # ok | warn | fail
+    detail: str
+    fix: str = ""
+
+
+def run_claude(args: list[str], timeout: int = 30) -> tuple[int, str]:
+    """``claude <args>`` with the agents' environment; (exit code, standard output)."""
+    proc = subprocess.run([claude_binary(), *args], capture_output=True, text=True,
+                          timeout=timeout, env=child_env(), stdin=subprocess.DEVNULL)
+    return proc.returncode, proc.stdout
+
+
+def pid_alive(pid: int | None) -> bool:
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _gb(n: int) -> str:
+    return f"{n / (1 << 30):.1f} GB"
+
+
+def _space(name: str, directory: Path, fix: str) -> Check:
+    try:
+        free = shutil.disk_usage(directory).free
+    except OSError as exc:
+        return Check(name, "fail", f"{directory}: {exc}")
+    if free < MIN_FREE_BYTES:
+        return Check(name, "warn", f"{directory}: only {_gb(free)} free", fix)
+    return Check(name, "ok", f"{directory}: {_gb(free)} free")
+
+
+def check_claude(claude, env, find=claude_binary) -> list[Check]:
+    checks: list[Check] = []
+    try:
+        binary = find()
+    except RuntimeError:
+        return [Check("claude", "fail", "claude CLI not found",
+                      "install Claude Code, or set DMS_CLAUDE_BIN to its path")]
+    try:
+        code, out = claude(["--version"])
+        version = out.strip().splitlines()[0] if code == 0 and out.strip() else f"exit {code}"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [Check("claude", "fail", f"{binary}: {exc}")]
+    checks.append(Check("claude", "ok" if code == 0 else "fail", f"{binary} ({version})"))
+
+    logged_in, method = False, ""
+    try:
+        code, out = claude(["auth", "status"])
+        status = json.loads(out) if out.strip() else {}
+        logged_in = bool(status.get("loggedIn"))
+        method = str(status.get("authMethod") or "")
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError, AttributeError):
+        pass
+    token_file = Path(env.get("DMS_CLAUDE_TOKEN_FILE") or TOKEN_FILE).expanduser()
+    if logged_in:
+        checks.append(Check("login", "ok", f"logged in ({method or 'unknown method'})"))
+    elif env.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        checks.append(Check("login", "ok", "CLAUDE_CODE_OAUTH_TOKEN is set"))
+    elif token_file.is_file():
+        checks.append(Check("login", "ok", f"token file {token_file}"))
+    else:
+        checks.append(Check("login", "fail", "no Claude login and no token file",
+                            "run `claude` and log in, or save a token from `claude setup-token`"
+                            f" in {token_file}"))
+    if token_file.is_file():
+        mode = token_file.stat().st_mode & 0o777
+        if mode & 0o077:
+            checks.append(Check("token file", "warn", f"{token_file} has mode {mode:o}",
+                                f"chmod 600 {token_file}"))
+        else:
+            checks.append(Check("token file", "ok", f"{token_file} (mode {mode:o})"))
+    return checks
+
+
+def check_api_key(env) -> Check:
+    if not env.get("ANTHROPIC_API_KEY"):
+        return Check("api key", "ok", "ANTHROPIC_API_KEY not set; dreams use the Claude login")
+    if env.get("DMS_USE_API_KEY") == "1":
+        return Check("api key", "ok", "ANTHROPIC_API_KEY set and used (DMS_USE_API_KEY=1):"
+                                      " dreams are billed to the API key")
+    return Check("api key", "warn", "ANTHROPIC_API_KEY is set but ignored by dreams",
+                 "nothing to do if the Claude login should pay; set DMS_USE_API_KEY=1 to"
+                 " bill the API key instead")
+
+
+def check_git() -> Check:
+    git = shutil.which("git")
+    if not git:
+        return Check("git", "warn", "git not found: stores work, but keep no git history",
+                     "install git")
+    proc = subprocess.run(["git", "--version"], capture_output=True, text=True)
+    return Check("git", "ok", proc.stdout.strip() or git)
+
+
+def check_home(paths: Paths) -> list[Check]:
+    home = paths.home
+    try:
+        with tempfile.NamedTemporaryFile(dir=home, prefix=".doctor-"):
+            pass
+        checks = [Check("home", "ok", f"{home} is writable")]
+    except OSError as exc:
+        checks = [Check("home", "fail", f"{home} is not writable: {exc}",
+                        "fix the permissions, or point DMS_HOME / --home elsewhere")]
+    checks.append(_space("home space", home, "free space, `dms dream prune-records`, or move"
+                                              " DMS_HOME to a larger disk"))
+    return checks
+
+
+def check_store(stores: Stores, store: dict) -> list[Check]:
+    slug = store["slug"]
+    checks: list[Check] = []
+    repo = stores.repo(store)
+    if not shutil.which("git"):
+        pass  # reported once by check_git
+    elif not repo.exists():
+        checks.append(Check(f"store {slug}: git", "warn", "no git repository",
+                            f"dms store git-rebuild {slug}"))
+    else:
+        proc = repo.git("status", "--porcelain", check=False)
+        dirty = [line for line in proc.stdout.decode("utf-8", "replace").splitlines() if line]
+        if proc.returncode != 0:
+            checks.append(Check(f"store {slug}: git", "warn",
+                                proc.stderr.decode("utf-8", "replace").strip()[-200:],
+                                f"dms store git-rebuild {slug}"))
+        elif dirty:
+            checks.append(Check(f"store {slug}: git", "warn",
+                                f"{len(dirty)} uncommitted path(s) in the mount",
+                                f"dms store sync {slug} --actor manual"))
+        else:
+            head = (repo.head() or "none")[:12]
+            checks.append(Check(f"store {slug}: git", "ok", f"clean, HEAD {head}"))
+    count = store["memory_count"]
+    if count >= MAX_MEMORIES:
+        checks.append(Check(f"store {slug}: memories", "fail",
+                            f"{count:,} of {MAX_MEMORIES:,}: new files are refused",
+                            "delete or split memories (see troubleshooting T-06)"))
+    elif count > WARN_MEMORIES:
+        checks.append(Check(f"store {slug}: memories", "warn",
+                            f"{count:,} of {MAX_MEMORIES:,}",
+                            "delete or split memories before the limit (see T-06)"))
+    else:
+        checks.append(Check(f"store {slug}: memories", "ok", f"{count:,} of {MAX_MEMORIES:,}"))
+    index = Path(store["mount_path"]) / "_index.md"
+    if index.exists():
+        size = index.stat().st_size
+        if size > LARGE_INDEX_BYTES:
+            checks.append(Check(f"store {slug}: index", "warn",
+                                f"_index.md is {round(size / 1000)} KB",
+                                f"dms dream organize --store {slug} (gives the index levels)"))
+        else:
+            checks.append(Check(f"store {slug}: index", "ok",
+                                f"_index.md is {max(1, round(size / 1000))} KB"))
+    else:
+        checks.append(Check(f"store {slug}: index", "ok", "no _index.md yet"))
+    return checks
+
+
+def check_dreams(stores: Stores, alive=pid_alive) -> list[Check]:
+    checks = []
+    for r in stores.db.execute("select id, pid from dreams where status='running'"
+                               " order by created_at"):
+        if alive(r["pid"]):
+            checks.append(Check(f"dream {r['id']}", "ok", f"running (pid {r['pid']})"))
+        else:
+            checks.append(Check(f"dream {r['id']}", "fail",
+                                f"recorded as running, but process {r['pid']} is gone",
+                                f"dms dream cancel {r['id']} && dms dream resume {r['id']}"
+                                " --wait"))
+    if not checks:
+        checks.append(Check("dreams", "ok", "no dream recorded as running"))
+    return checks
+
+
+def run_checks(paths: Paths, stores: Stores, *, claude=None, find_claude=None,
+               env=None, alive=pid_alive) -> list[Check]:
+    """All checks in order. ``claude(args) -> (exit code, stdout)`` and ``find_claude``
+    replace the CLI in tests; ``alive(pid)`` replaces the process check."""
+    env = os.environ if env is None else env
+    checks = check_claude(claude or run_claude, env, find_claude or claude_binary)
+    checks.append(check_api_key(env))
+    checks.append(check_git())
+    checks += check_home(paths)
+    checks.append(_space("temp space", Path(tempfile.gettempdir()),
+                         "free space, or point TMPDIR at a larger disk"))
+    for store in stores.list(include_archived=True):
+        checks += check_store(stores, store)
+    checks += check_dreams(stores, alive)
+    return checks
+
+
+def report(checks: list[Check], as_json: bool = False) -> str:
+    if as_json:
+        return json.dumps({"ok": not any(c.status == "fail" for c in checks),
+                           "checks": [asdict(c) for c in checks]}, indent=1, ensure_ascii=False)
+    lines = []
+    for c in checks:
+        lines.append(f"{c.status:<4}  {c.name}: {c.detail}")
+        if c.fix and c.status != "ok":
+            lines.append(f"      fix: {c.fix}")
+    return "\n".join(lines)

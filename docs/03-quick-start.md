@@ -69,15 +69,24 @@ Antigravity and the other sources work the same way; see
    dms --help
    ```
 
-5. Check that Claude Code answers with the model the dreaming agents use:
+5. Check the machine:
+
+   ```bash
+   dms doctor
+   ```
+
+6. Check that Claude Code answers with the model the dreaming agents use:
 
    ```bash
    claude -p --model sonnet "Reply with the word ready."
    ```
 
 `dms --help` lists the commands `store`, `git`, `memory`, `version`, `session`, `dream`,
-`mount-note`, `hook`, `search` and `nightly`. Claude replies `ready`. If Claude asks you to
-log in instead, run `claude` once, log in, and repeat the step.
+`mount-note`, `hook`, `install`, `doctor`, `search` and `nightly`. `dms doctor` prints one
+line per check, each starting with `ok`, `warn` or `fail`; the lines for `claude`, `login`
+and `home` must say `ok`. A `fail` line is followed by a `fix:` line that names the next
+step. Claude replies `ready`. If Claude asks you to log in instead, run `claude` once, log
+in, and repeat the step.
 
 ## Step 2: Create the store and import sessions
 
@@ -191,45 +200,37 @@ JSON list of commits. One has the `actor` `<dream-id>:analyzers:group1`, one
    dms mount-note --store <output-store>:read_only
    ```
 
-2. Print the permission settings Claude Code needs to read the store:
+2. Preview what `dms install` would change in your Claude Code settings:
 
    ```bash
-   dms hook claude-permissions --store <output-store>
+   dms install --claude --store <output-store>:read_only --dry-run
    ```
 
-3. Find the full path of `dms`. Claude Code runs hooks without your virtual environment, so
-   the hook needs that path:
+3. Write the change:
 
    ```bash
-   command -v dms
+   dms install --claude --store <output-store>:read_only
    ```
 
-4. Open `~/.claude/settings.json` and add the SessionStart hook, using that path and your
-   store id. Merge the `permissions` object from step 2 into the existing one:
+4. Run the checks again:
 
-   ```json
-   {
-     "hooks": {
-       "SessionStart": [
-         {
-           "hooks": [
-             {
-               "type": "command",
-               "command": "/path/to/.venv/bin/dms hook claude-session-start --store <output-store>:read_only"
-             }
-           ]
-         }
-       ]
-     }
-   }
+   ```bash
+   dms doctor
    ```
 
 5. Start a new Claude Code session and ask it: "Which memory stores are mounted, and what
    does the index say?"
 
 The mount note begins with "Memory stores are mounted for this session as directories" and
-lists the store with its path and `(read-only)`. In the new session, Claude names the store
-and summarizes `_index.md`.
+lists the store with its path and `(read-only)`. The dry run prints JSON with
+`"changed": true`, the `SessionStart` hook command under `hooks`, the permission rules under
+`permissions`, and under `would_write` the whole settings file as it would look afterwards.
+The real run writes `~/.claude/settings.json` and keeps everything else in it. If the file
+existed, the output names a backup copy next to it, `settings.json.dms-backup-<time>`.
+
+The hook command starts with the absolute path of the `dms` you ran, so it works although
+Claude Code runs hooks outside your virtual environment. In the new session, Claude names
+the store and summarizes `_index.md`.
 
 ## What you have learned
 
