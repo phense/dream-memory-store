@@ -9,7 +9,7 @@ version: 0.1.0
 depends_on: [C-020]
 assets: []
 last_reviewed: unreviewed
-summary: See who changed what in a store, roll back one memory or a whole store, scrub a leaked secret from versions and git, and prune old versions.
+summary: See who changed what in a store, roll back one memory or a whole store, scrub a leaked secret from versions and git, prune old versions, and share a store through a git remote.
 ---
 
 # History, rollback and redaction
@@ -213,6 +213,10 @@ Redaction does **not** reach these places, which can hold the same text:
   `DMS_HOME/sessions/<session id>.txt`. These matter if the text came from a session
   transcript.
 - Exports you made with `dms store export`.
+- The store's remote and every pulled copy. Push the rebuilt history with
+  `dms store push team-wiki --force`, then replace each copy (see
+  [Share a store with other machines](#share-a-store-with-other-machines)); a pulled copy's
+  own version records keep the text until the copy is deleted.
 
 [Privacy, cost and agent isolation](08-privacy-cost-and-isolation.md) lists all copies of
 session text.
@@ -252,6 +256,85 @@ session text.
 
 Pruning never runs by itself. The 30-day default matches the retention Managed Agents
 describes for versions.
+
+### Share a store with other machines
+
+A store's git history can be pushed to a git remote and pulled on other machines. The model
+is a hub: one machine dreams over the sessions and pushes, and every other machine pulls a
+read-only copy. Two machines that both dream into the same store are not supported; their
+histories diverge and the next pull is refused.
+
+On the machine that dreams:
+
+1. Create an empty repository on your git server, or a bare one on a shared disk:
+
+   ```bash
+   git init --bare /srv/git/team-wiki.git
+   ```
+
+2. Record it as the store's remote:
+
+   ```bash
+   dms store remote team-wiki /srv/git/team-wiki.git
+   ```
+
+3. Push the history and the tags:
+
+   ```bash
+   dms store push team-wiki
+   ```
+
+4. Push again after each dream, for example as the next line after `dms nightly` in the same
+   cron job.
+
+`dms store remote` stores the URL in the store's metadata (`remote`) and as the git remote
+`origin` of the store's repository; without a URL it prints the current one, and `--unset`
+removes it. Any URL git accepts works, such as `ssh://`, `https://` or a path. Push and pull
+use your git configuration and SSH settings, so credential helpers and SSH keys work as in
+any git command. `dms store push` pushes `main` and all tags (`dream/…`, `pre-dream/…`). It
+refuses while the store's directory holds changes that are not committed yet; run
+`dms store sync team-wiki` first.
+
+On each machine that reads:
+
+1. Create a store for the copy. Its name does not have to match:
+
+   ```bash
+   dms store create team-wiki
+   ```
+
+2. Point it at the same remote and pull:
+
+   ```bash
+   dms store remote team-wiki ssh://git.example.com/team-wiki.git
+   dms store pull team-wiki
+   ```
+
+3. Protect the copy and mount it `read_only`:
+
+   ```bash
+   dms store protect team-wiki
+   dms install --claude --store team-wiki:read_only
+   ```
+
+4. Pull every night, for example with a cron line such as
+   `30 6 * * * /path/to/.venv/bin/dms store pull team-wiki`.
+
+`dms store pull` fetches the remote and moves the copy forward to the remote's `main`, only
+as a fast-forward. It then records what arrived as versions with the actor
+`pull:<remote URL>`, without a user name or password in the URL. The copy's git history is
+the hub's history, commit for commit: the pull adds no commit of its own. A protected copy
+stays protected; the pull lifts the protection for the update and restores it.
+
+The pull refuses in two cases:
+
+- The copy's directory holds files that differ from its history. A pulled copy must not be
+  written locally; remove the changes, or sync and push them from the hub.
+- The histories have diverged: the copy has commits the remote lacks, or the hub rewrote its
+  history. A redaction, `dms store git-rebuild` and `dms version prune` followed by a rebuild
+  all rewrite the history. After such a rewrite the hub needs `dms store push team-wiki
+  --force`, and each reading machine starts a fresh copy: `dms store delete team-wiki --yes`,
+  then the three steps above.
 
 ## Check that it worked
 

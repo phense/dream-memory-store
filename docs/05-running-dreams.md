@@ -448,6 +448,11 @@ does not load your shell profile or virtual environment:
 If the cron job cannot use your interactive login, store a token from `claude setup-token`
 as described in [Before you start](#before-you-start).
 
+To share the store with other machines, add `&& /full/path/to/.venv/bin/dms store push
+team-wiki` to the same line: the push then runs only after a night whose dreams all
+completed. The other machines pull a read-only copy; see
+[Share a store with other machines](07-history-and-recovery.md#share-a-store-with-other-machines).
+
 ## Check that it worked
 
 - `dms dream get <dream-id>` shows `"status": "completed"` and `"error": null`.

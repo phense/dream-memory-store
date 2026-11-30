@@ -53,6 +53,9 @@ Memory stores.
 | `dms store clone <store> <name>` | | | Creates a new store with a copy of the files and the full git history. The new store's metadata carries `cloned_from`. The copy is recorded with actor `clone`. Prints the new store. |
 | `dms store log <store>` | `--limit N` | `20` | The newest commits of the store's git history: `commit`, `actor`, `date`, `subject`, `refs`, `stat`. |
 | `dms store git-rebuild <store>` | | | Recreates the git history from the recorded versions. Prints `{"store", "commits", "head"}`. |
+| `dms store remote <store> [URL]` | `--unset` | | With `URL`: stores it in the store's metadata as `remote` and sets it as the git remote `origin`. With `--unset`: removes both. With neither: shows the current one. Prints `{"store", "slug", "remote"}`. |
+| `dms store push <store>` | `--force` | off | Pushes `main` and all tags to the remote. Refused without a remote, without a commit, or while the directory holds uncommitted changes (`run dms store sync <store> first`). `--force` overwrites the remote's history, needed after a redaction or rebuild. Prints `{"store", "remote", "head", "forced"}`. |
+| `dms store pull <store>` | | | Fetches `main` and the tags from the remote and fast-forwards the store to it, lifting and restoring protection, then records the changes as versions with actor `pull:<URL without credentials>` and no extra commit. Refused without a remote, when the directory holds changes not in the history, when the remote has no `main`, and when the histories have diverged. Prints `{"store", "remote", "before", "after", "fast_forward", "synced"}`. |
 
 ## git
 
@@ -330,7 +333,7 @@ window for the next run. Prints `{"since", "sessions", "dreams": [{"id", "status
 
 | `error.type` | Meaning |
 |---|---|
-| `invalid_request` | Invalid path, prefix, depth, name, ambiguous store reference, archived store, or redaction of a live head. |
+| `invalid_request` | Invalid path, prefix, depth, name, ambiguous store reference, archived store, redaction of a live head, or a refused or failed `store push` or `store pull`. |
 | `not_found` | Store, memory or version not found. |
 | `conflict` | A memory already exists at the path. |
 | `precondition_failed` | `--precondition` does not match the memory's `content_sha256`. |

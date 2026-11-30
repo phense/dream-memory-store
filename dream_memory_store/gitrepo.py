@@ -28,6 +28,8 @@ from pathlib import Path
 
 COMMITTER = ("Dream-Memory-Store", "dms@localhost")
 EXCLUDES = ".*.dms-tmp\n"
+REMOTE = "origin"
+NETWORK_ENV = ("GIT_SSH", "GIT_ASKPASS", "GIT_TERMINAL_PROMPT", "GIT_SSL_")
 
 
 class GitError(RuntimeError):
@@ -67,10 +69,17 @@ class StoreRepo:
 
     # --- plumbing -------------------------------------------------------------------------
 
-    def _env(self, actor: str | None = None, date: str | None = None) -> dict:
-        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        env.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
-                    "GIT_COMMITTER_NAME": COMMITTER[0], "GIT_COMMITTER_EMAIL": COMMITTER[1],
+    def _env(self, actor: str | None = None, date: str | None = None,
+             network: bool = False) -> dict:
+        # Network calls (push, fetch) keep the user's git configuration and SSH settings, so
+        # credential helpers, url rewrites and GIT_SSH_COMMAND work; everything else runs
+        # without personal configuration.
+        keep = NETWORK_ENV if network else ()
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("GIT_") or k.startswith(keep)}
+        if not network:
+            env.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        env.update({"GIT_COMMITTER_NAME": COMMITTER[0], "GIT_COMMITTER_EMAIL": COMMITTER[1],
                     "GIT_AUTHOR_NAME": actor or COMMITTER[0],
                     "GIT_AUTHOR_EMAIL": actor_email(actor) if actor else COMMITTER[1],
                     "LC_ALL": "C"})
@@ -81,13 +90,13 @@ class StoreRepo:
 
     def git(self, *args: str, actor: str | None = None, date: str | None = None,
             stdin: str | bytes | None = None, check: bool = True,
-            git_dir: Path | None = None) -> subprocess.CompletedProcess:
+            git_dir: Path | None = None, network: bool = False) -> subprocess.CompletedProcess:
         cmd = ["git", f"--git-dir={git_dir or self.git_dir}", f"--work-tree={self.work_tree}",
                "-c", f"core.hooksPath={os.devnull}", "-c", "commit.gpgsign=false",
                "-c", "core.quotepath=false", *args]
         data = stdin.encode("utf-8") if isinstance(stdin, str) else stdin
         proc = subprocess.run(cmd, input=data, capture_output=True,
-                              env=self._env(actor, date), cwd=self.git_dir.parent)
+                              env=self._env(actor, date, network), cwd=self.git_dir.parent)
         if check and proc.returncode != 0:
             raise GitError(f"git {' '.join(args[:2])}: "
                            f"{proc.stderr.decode('utf-8', 'replace').strip()[-400:]}")
@@ -160,6 +169,52 @@ class StoreRepo:
             entries.append({"commit": sha, "actor": author, "date": date, "subject": subject,
                             "refs": refs, "stat": stat.strip()})
         return entries
+
+    # --- sharing through a remote ----------------------------------------------------------
+
+    def remote_url(self) -> str | None:
+        proc = self.git("remote", "get-url", REMOTE, check=False)
+        if proc.returncode != 0:
+            return None
+        return proc.stdout.decode().strip() or None
+
+    def set_remote(self, url: str | None) -> None:
+        self.ensure()
+        if url is None:
+            if self.remote_url():
+                self.git("remote", "remove", REMOTE)
+        elif self.remote_url():
+            self.git("remote", "set-url", REMOTE, url)
+        else:
+            self.git("remote", "add", REMOTE, url)
+
+    def dirty(self) -> list[str]:
+        """``git status --porcelain`` lines: files in the mount that differ from HEAD."""
+        out = self.git("status", "--porcelain", "--untracked-files=all").stdout
+        return [line for line in out.decode("utf-8", "replace").splitlines() if line]
+
+    def push(self, force: bool = False) -> None:
+        """Push ``main`` and all tags to the remote."""
+        self.git("push", *(["--force"] if force else []), REMOTE, "refs/heads/main:refs/heads/main",
+                 network=True)
+        self.git("push", *(["--force"] if force else []), REMOTE, "refs/tags/*:refs/tags/*",
+                 network=True)
+
+    def fetch(self) -> str | None:
+        """Fetch the remote's ``main`` and tags; returns the fetched commit, if any."""
+        self.git("fetch", "--quiet", "--force", "--tags", REMOTE,
+                 f"+refs/heads/main:refs/remotes/{REMOTE}/main", network=True)
+        proc = self.git("rev-parse", "--verify", "-q", f"refs/remotes/{REMOTE}/main",
+                        check=False)
+        return proc.stdout.decode().strip() or None
+
+    def is_ancestor(self, older: str, newer: str) -> bool:
+        return self.git("merge-base", "--is-ancestor", older, newer,
+                        check=False).returncode == 0
+
+    def fast_forward(self, commit: str) -> None:
+        """Move ``main``, the index and the work tree to ``commit`` (a descendant of HEAD)."""
+        self.git("merge", "--ff-only", "--quiet", commit)
 
     def remove(self) -> None:
         if self.git_dir.exists():
