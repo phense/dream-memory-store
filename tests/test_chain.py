@@ -131,6 +131,24 @@ def test_nightly_uses_a_chain(home, setup, small_batches, capsys, monkeypatch):
     assert (home.home / f"nightly-{store['slug']}.json").exists()
 
 
+def test_nightly_takes_several_projects_once_each(home, setup, small_batches, capsys,
+                                                 monkeypatch):
+    _, _, store, ids = setup
+    calls = []
+    monkeypatch.setattr(cli, "Dreams", lambda paths: Dreams(paths, runner=FakeRunner()))
+
+    def fake_import(self, source, project=None, **kw):
+        calls.append(project)
+        found = ids[:3] if project == "app-a" else ids[2:]  # ids[2] matches both
+        return {"counts": {"created": len(found)}, "sessions": list(found)}
+
+    monkeypatch.setattr(Sessions, "import_source", fake_import)
+    assert main(["--home", str(home.home), "nightly", "--store", store["id"], "--source",
+                 "text", "--project", "app-a,app-b", "--project", " "]) == 0
+    assert calls == ["app-a", "app-b"]
+    assert json.loads(capsys.readouterr().out)["sessions"] == 5
+
+
 def test_cli_detach_starts_one_process_for_the_chain(home, setup, small_batches, capsys,
                                                      monkeypatch):
     _, _, store, ids = setup
