@@ -9,7 +9,7 @@ version: 0.1.0
 depends_on: [C-040]
 assets: [A-002]
 last_reviewed: unreviewed
-summary: Start, follow, review and clean up a dream; steer it with instructions; size it for many sessions; dream in place and undo it; prune old dream records; and run it every night from cron.
+summary: Start, follow, review and clean up a dream; resume a failed one; steer it with instructions; size it for many sessions; dream in place and undo it; prune old dream records; and run it every night from cron.
 ---
 
 # Running dreams
@@ -201,6 +201,37 @@ dream can be archived.
 A dream lifts the store's write protection while its agents work and restores the earlier
 state when it ends: a store you protected with `dms store protect` is protected again, a
 writable store stays writable. A new output store starts as writable as a fresh store.
+
+## Resume a failed or canceled dream
+
+A dream that failed or was canceled keeps what it wrote. `dms dream resume` continues it
+instead of starting over:
+
+```bash
+dms dream resume <dream-id> --wait
+```
+
+The command creates a new dream and prints it like `dms dream create`. The new dream:
+
+- takes the sessions of the old dream that no dream has analyzed into its output store yet.
+  A session counts as analyzed when a completed dream had it as input, or when a failed or
+  canceled dream finished its analyzer group and the session is not in `report.failures`;
+- writes in place into the old dream's output store. For a dream that wrote a new store,
+  that is the new store with the partial result; for an in-place dream it is the input
+  store. A dream that failed before it had an output store starts over as the old one
+  would have;
+- uses the old dream's model, instructions and options, such as `--group-size` and
+  `--organize-every`;
+- names the old dream in `options.resumed_from`.
+
+If every session was analyzed and only the final organizer pass is missing, the new dream is
+an organize-only dream (see [Reorganize a store without new sessions](#reorganize-a-store-without-new-sessions)),
+so the store still gets its final pass.
+
+`--wait` and `--detach` work as in `dms dream create`, with the same exit codes; with neither,
+the new dream stays `pending` until `dms dream run <id>`. Only a `failed` or `canceled` dream
+can be resumed. A dream whose process died still shows `running`: cancel it first, as
+[Troubleshooting](10-troubleshooting.md) describes.
 
 ## Steer a dream with instructions
 
@@ -407,7 +438,9 @@ If the status is `failed`, the `error.type` names the reason:
 | `organizer_failed` | The final organizer pass did not finish. |
 | `internal_error` | Something else went wrong; `error.message` has the exception. |
 
-The output store keeps the partial result in all three cases. [Troubleshooting](10-troubleshooting.md)
-covers the usual causes, and
+The output store keeps the partial result in all three cases. Once the cause is fixed,
+continue with `dms dream resume <dream-id> --wait`; see
+[Resume a failed or canceled dream](#resume-a-failed-or-canceled-dream).
+[Troubleshooting](10-troubleshooting.md) covers the usual causes, and
 [Privacy, cost and agent isolation](08-privacy-cost-and-isolation.md) explains what the
 agents may and may not do.

@@ -5,8 +5,10 @@ Prerequisites (see docs/specs/DMS-001-dream-memory-store/plan.md):
   dms session import agentic-rag-spool <spool.sqlite>                              (optional)
 
 For each store: optional pins become ``_pinned.md``; then the domain's input sessions are
-dreamed over in place, oldest first, in batches of at most 100. Sessions already covered by a
-completed dream of the same store are skipped, so the script can be rerun after a failure.
+dreamed over in place, oldest first, in batches of at most 100. Sessions a dream of the same
+store already analyzed are skipped (``Dreams.analyzed_sessions``: all inputs of completed
+dreams, the finished groups of failed or canceled ones), so the script can be rerun after a
+failure.
 
 Usage:
   python3 scripts/migrate_agentic_rag.py --domains general,ops [--with-spool general]
@@ -40,27 +42,6 @@ def log(msg: str) -> None:
     print(msg, flush=True)
 
 
-def covered(dreams: Dreams, store_id: str) -> set[str]:
-    """Sessions already analyzed into the store: every input of a completed dream, and of a
-    failed or canceled one the inputs of the groups it ran, minus those that failed."""
-    done: set[str] = set()
-    for (dream_id,) in dreams.db.execute(
-            "select id from dreams where status in ('completed','failed','canceled')"):
-        d = dreams.get(dream_id)
-        if not any(o.get("memory_store_id") == store_id for o in d["outputs"]):
-            continue
-        ids = next((i["session_ids"] for i in d["inputs"] if i["type"] == "sessions"), [])
-        if d["status"] == "completed":
-            done |= set(ids)
-            continue
-        report = d.get("report") or {}
-        attempted = sum(g.get("inputs", 0) for g in report.get("groups", []))
-        failed = {f["input"].split("-", 1)[1].removesuffix(".txt")
-                  for f in report.get("failures", []) if "-" in f.get("input", "")}
-        done |= {i for i in ids[:attempted] if i not in failed}
-    return done
-
-
 def seed_pins(stores: Stores, store: str, pins_file: Path) -> None:
     pins = [json.loads(line) for line in pins_file.read_text().splitlines() if line.strip()]
     lines = ["# Pinned rules (taken over from agentic-rag pins)", ""]
@@ -78,7 +59,8 @@ def migrate(domain: str, args, stores: Stores, sessions: Sessions, dreams: Dream
            if s["metadata"].get("domain") == domain]
     if domain in args.with_spool:
         ids += [s["id"] for s in sessions.list(source="agentic-rag-spool")]
-    todo = [i for i in ids if i not in covered(dreams, store["id"])]
+    done = dreams.analyzed_sessions(store["id"])
+    todo = [i for i in ids if i not in done]
     log(f"{domain}: {len(ids)} inputs, {len(todo)} to dream")
     ok = True
     for start in range(0, len(todo), MAX_SESSIONS):

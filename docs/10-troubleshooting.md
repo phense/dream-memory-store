@@ -58,7 +58,8 @@ rely on `ANTHROPIC_API_KEY`: `dms` removes that variable from the agents' enviro
   3. Make the file readable only for you: `chmod 600 ~/.config/dream-memory-store/claude-oauth-token`.
 - To bill the API key instead, set `DMS_USE_API_KEY=1` in the environment of the dream.
 
-Then start a new dream with the same sessions (see T-04 for how to collect the session ids).
+Then continue the failed dream with `dms dream resume <dream id> --wait`. It runs a new
+dream over the sessions that were not analyzed, in the same output store.
 
 **Confirm it is resolved.** The new dream ends with `"status": "completed"`, and
 `report.inputs_processed` equals `report.inputs_expected`.
@@ -105,8 +106,10 @@ Each line names a log file and the tool calls that were refused, with their inpu
 **Fix.**
 
 - Paths that only miss the store directory, and a dream that completed: nothing to do.
-- Inputs listed in `report.failures`: dream over those sessions again. The input file names
-  have the form `001-sesn_…txt`; the part after the number is the session id.
+- Inputs listed in `report.failures`: run `dms dream resume <dream id> --wait`. It dreams over
+  exactly the sessions that were not analyzed, in the same output store. The input file
+  names in `report.failures` have the form `001-sesn_…txt`; the part after the number is the
+  session id.
 - Many denials for paths that have nothing to do with the store: check whether your dream
   `--instructions` ask the agents to read or write somewhere else. Agents can only use the
   store and their own transcript.
@@ -146,21 +149,18 @@ process is listed, the dream is no longer running.
    [Undo an in-place dream](05-running-dreams.md#undo-an-in-place-dream). A crashed dream
    also leaves its copied transcripts in `DMS_HOME/records/<dream id>/inputs/`;
    `dms dream prune-records` removes them once the dream is 30 days old.
-3. Collect the dream's session ids:
+3. Continue the dream. A canceled dream cannot be run again, but it can be resumed:
 
    ```bash
-   dms dream get <dream id> | jq -r '.inputs[] | select(.type == "sessions") | .session_ids[]' > ids.txt
+   dms dream resume <dream id> --wait
    ```
 
-4. Start a new dream with them. A canceled dream cannot be run again. Leave out
-   `--in-place` if the original dream wrote a new output store.
-
-   ```bash
-   dms dream create --store team-wiki --sessions-file ids.txt --in-place --wait
-   ```
+   The new dream takes the sessions of the analyzer groups the crashed dream had not
+   finished and writes into the same output store, in place. See
+   [Resume a failed or canceled dream](05-running-dreams.md#resume-a-failed-or-canceled-dream).
 
 **Confirm it is resolved.** `dms dream list` shows the old dream as `canceled` and the new one
-as `completed`.
+as `completed`; its `options.resumed_from` names the old dream.
 
 ### T-04a: A dream seems stuck and the log says "usage limit reached"
 
@@ -171,9 +171,11 @@ as `completed`.
 waits for the reset time in that message, then retries the agent. Your interactive Claude Code
 sessions hit the same limit, because they share the account.
 
-**What to do.** Wait, or cancel with `dms dream cancel <dream-id>` and start the dream again
-later. To fail fast instead of waiting, create dreams with `--no-limit-wait`. To spend less of
-the limit at once, lower `--parallel`.
+**What to do.** Wait, or cancel with `dms dream cancel <dream-id>` and continue later with
+`dms dream resume <dream-id> --wait`; sessions from finished analyzer groups are not analyzed
+a second time. A dream created with `--no-limit-wait` fails at the limit instead of waiting;
+resume it the same way once the limit has reset. To spend less of the limit at once, lower
+`--parallel`.
 
 ### T-05: "No space left on device" during a dream or an import
 

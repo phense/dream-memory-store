@@ -166,7 +166,10 @@ yourself.
    happened.
 
 In one domain the script stops at the first failed dream and moves on to the next domain.
-To decide what is already done it looks at every completed dream of the store.
+To decide what is already done it calls `Dreams.analyzed_sessions`, the same rule
+`dms dream resume` uses: every input of a completed dream of the store counts, and of a
+failed or canceled one the inputs of the analyzer groups it finished, minus the inputs listed
+in `report.failures`.
 
 ### Compare the two systems
 

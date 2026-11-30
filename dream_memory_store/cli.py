@@ -146,6 +146,12 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--detach", action="store_true", help="run in the background")
     s.add_argument("--keep-inputs", action="store_true",
                    help="keep the copied transcripts in records/<dream>/inputs/ after the dream")
+    s = dr.add_parser("resume", help="continue a failed or canceled dream with the sessions it"
+                                     " did not analyze, in place into its output store")
+    s.add_argument("dream")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--wait", action="store_true", help="run now and wait")
+    g.add_argument("--detach", action="store_true", help="run in the background")
     s = dr.add_parser("prune-records", help="delete store-before/ and inputs/ of dreams that"
                                             " ended more than N days ago")
     s.add_argument("--older-than-days", type=int, default=30)
@@ -274,8 +280,30 @@ def dream_options(args) -> DreamOptions:
         keep_inputs=getattr(args, "keep_inputs", False))
 
 
+def detach(dream: dict, home: Path, *command: str) -> dict:
+    """Run ``dms <command>`` in a background process logging to ``records/<dream>.log``."""
+    log = home / "records" / f"{dream['id']}.log"
+    with open(log, "ab") as handle:
+        subprocess.Popen([sys.executable, "-m", "dream_memory_store", "--home", str(home),
+                          *command], stdout=handle, stderr=handle, start_new_session=True)
+    return {**dream, "log": str(log)}
+
+
+def run_now(dreams: Dreams, dream_id: str) -> int:
+    done = dreams.run(dream_id, progress=lambda m: print(m, file=sys.stderr))
+    out(done)
+    return 0 if done["status"] == "completed" else 1
+
+
 def cmd_dream(args, dreams: Dreams, home: Path):
     a = args.action
+    if a == "resume":
+        dream = dreams.resume(args.dream)
+        if args.wait:
+            return run_now(dreams, dream["id"])
+        if args.detach:
+            dream = detach(dream, home, "dream", "run", dream["id"])
+        return out(dream)
     if a == "create":
         ids_ = []
         if args.sessions:
@@ -285,36 +313,19 @@ def cmd_dream(args, dreams: Dreams, home: Path):
         dream = dreams.create(args.store, ids_, model=args.model, instructions=args.instructions,
                               options=dream_options(args))
         if args.wait:
-            done = dreams.run(dream["id"], progress=lambda m: print(m, file=sys.stderr))
-            out(done)
-            return 0 if done["status"] == "completed" else 1
+            return run_now(dreams, dream["id"])
         if args.detach:
-            log = home / "records" / f"{dream['id']}.log"
-            with open(log, "ab") as handle:
-                subprocess.Popen([sys.executable, "-m", "dream_memory_store", "--home", str(home),
-                                  "dream", "run", dream["id"]], stdout=handle, stderr=handle,
-                                 start_new_session=True)
-            dream["log"] = str(log)
+            dream = detach(dream, home, "dream", "run", dream["id"])
         return out(dream)
     if a == "organize":
         opts = DreamOptions(analyzer_model=args.model, organizer_model=args.model)
         dream = dreams.create(args.store, [], model=args.model, instructions=args.instructions,
                               options=opts, organize_only=True)
         if args.detach:
-            log = home / "records" / f"{dream['id']}.log"
-            with open(log, "ab") as handle:
-                subprocess.Popen([sys.executable, "-m", "dream_memory_store", "--home", str(home),
-                                  "dream", "run", dream["id"]], stdout=handle, stderr=handle,
-                                 start_new_session=True)
-            dream["log"] = str(log)
-            return out(dream)
-        done = dreams.run(dream["id"], progress=lambda m: print(m, file=sys.stderr))
-        out(done)
-        return 0 if done["status"] == "completed" else 1
+            return out(detach(dream, home, "dream", "run", dream["id"]))
+        return run_now(dreams, dream["id"])
     if a == "run":
-        done = dreams.run(args.dream, progress=lambda m: print(m, file=sys.stderr))
-        out(done)
-        return 0 if done["status"] == "completed" else 1
+        return run_now(dreams, args.dream)
     if a == "prune-records":
         return out(dreams.prune_records(args.older_than_days, dry_run=args.dry_run))
     if a == "get":
