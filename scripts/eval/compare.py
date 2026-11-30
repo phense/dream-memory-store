@@ -27,6 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from dream_memory_store.mount import READING_GUIDE, index_line  # noqa: E402
 from dream_memory_store.runner import child_env, claude_binary, extract_json_object  # noqa: E402
 
 import subprocess  # noqa: E402
@@ -43,9 +44,7 @@ RAG_SYSTEM = (
     " '{domain}' first, then 'general'. " + ANSWER_RULES
 )
 DMS_SYSTEM = (
-    "{persona} Your long-term memory is mounted as directories of"
-    " small linked Markdown files. Start with each store's _index.md, use Grep and Glob to find"
-    " files, and Read them.\n{mounts}\n" + ANSWER_RULES
+    "{persona} Your long-term memory: " + READING_GUIDE + "\n{mounts}\n" + ANSWER_RULES
 )
 JUDGE_SYSTEM = (
     "You grade an answer against a list of key facts. For each key fact decide whether the"
@@ -150,7 +149,8 @@ def main() -> int:
             general = root / mapping.get("general", "general")
             if general.exists() and general not in dirs:
                 dirs.append(general)
-            mounts = "\n".join(f"- {d.name}: {d.resolve()}/ (read-only)" for d in dirs)
+            mounts = "\n".join(f"- {d.name}: {d.resolve()}/ (read-only)\n{index_line(d)}"
+                               for d in dirs)
             res = run_claude(DMS_SYSTEM.format(mounts=mounts, persona=args.persona), q["question"], args.model,
                              dms_extra(dirs), dirs[0])
         res["grade"] = judge(q, res.get("answer", ""), args.model) if res["ok"] else {"score": 0}

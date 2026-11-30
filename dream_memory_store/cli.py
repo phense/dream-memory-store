@@ -118,6 +118,12 @@ def build_parser() -> argparse.ArgumentParser:
     se.add_parser("sources")
 
     dr = sub.add_parser("dream", help="dreams").add_subparsers(dest="action", required=True)
+    s = dr.add_parser("organize", help="run only the final organizer pass over a store, in"
+                                       " place (e.g. to give a large index levels)")
+    s.add_argument("--store", required=True)
+    s.add_argument("--model", default=os.environ.get("DMS_MODEL", "sonnet"))
+    s.add_argument("--instructions", default="")
+    s.add_argument("--detach", action="store_true", help="run in the background")
     s = dr.add_parser("create")
     s.add_argument("--store", required=True)
     s.add_argument("--sessions", help="comma-separated session ids")
@@ -283,6 +289,21 @@ def cmd_dream(args, dreams: Dreams, home: Path):
                                  start_new_session=True)
             dream["log"] = str(log)
         return out(dream)
+    if a == "organize":
+        opts = DreamOptions(analyzer_model=args.model, organizer_model=args.model)
+        dream = dreams.create(args.store, [], model=args.model, instructions=args.instructions,
+                              options=opts, organize_only=True)
+        if args.detach:
+            log = home / "records" / f"{dream['id']}.log"
+            with open(log, "ab") as handle:
+                subprocess.Popen([sys.executable, "-m", "dream_memory_store", "--home", str(home),
+                                  "dream", "run", dream["id"]], stdout=handle, stderr=handle,
+                                 start_new_session=True)
+            dream["log"] = str(log)
+            return out(dream)
+        done = dreams.run(dream["id"], progress=lambda m: print(m, file=sys.stderr))
+        out(done)
+        return 0 if done["status"] == "completed" else 1
     if a == "run":
         done = dreams.run(args.dream, progress=lambda m: print(m, file=sys.stderr))
         out(done)

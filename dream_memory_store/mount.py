@@ -28,6 +28,32 @@ class Mount:
     preload: str | None = None  # memory path whose text joins the instructions
 
 
+LARGE_INDEX_BYTES = 20_000
+READING_GUIDE = (
+    "Memory stores are mounted for this session as directories of small linked Markdown files."
+    " Read them with your file tools (Read, Glob, Grep). Each store's _index.md lists its files"
+    " with one line each under '## <domain>' headings; in a big store it lists groups instead,"
+    " each pointing to a group index (<group>/_index.md) that lists that group's files. Read a"
+    " small index whole; for a large one (see its size below) Grep it and the store for your"
+    " keywords instead. Then Read the matching files and follow their [[links]]. The files hold facts distilled from earlier"
+    " sessions, with dates: re-check anything that matters before you act on it."
+)
+
+
+def index_line(mount_path: str | Path) -> str:
+    """'  Index: _index.md, 412 entries, 127 KB (large: grep it)' for one store directory."""
+    index = Path(mount_path) / "_index.md"
+    if not index.exists():
+        return "  Index: none yet"
+    text = index.read_text(encoding="utf-8", errors="replace")
+    entries = sum(1 for line in text.splitlines() if line.lstrip("-* ").startswith("[["))
+    size = len(text.encode("utf-8"))
+    hint = " (large: grep it, do not read it whole)" if size > LARGE_INDEX_BYTES else ""
+    groups = [p for p in Path(mount_path).rglob("_index.md") if p != index]
+    tiers = f", {len(groups)} group indexes" if groups else ""
+    return f"  Index: _index.md, {entries} entries, {max(1, round(size / 1000))} KB{tiers}{hint}"
+
+
 def _instructions(stores: Stores, mount: Mount, store: dict) -> str:
     text = mount.instructions.strip()
     if mount.preload:
@@ -43,12 +69,7 @@ def _instructions(stores: Stores, mount: Mount, store: dict) -> str:
 def mount_note(stores: Stores, mounts: list[Mount]) -> str:
     if len(mounts) > 8:
         raise ValueError("at most 8 memory stores per session")
-    lines = [
-        "Memory stores are mounted for this session as directories. Read them with your file"
-        " tools (Read, Glob, Grep); start with each store's _index.md, then open the linked"
-        " files you need. They hold facts distilled from earlier sessions, with dates: re-check"
-        " anything that matters before you act on it.",
-    ]
+    lines = [READING_GUIDE]
     for m in mounts:
         store = stores.get(m.store)
         access = "read-only" if m.access == "read_only" else "read-write"
@@ -56,6 +77,7 @@ def mount_note(stores: Stores, mounts: list[Mount]) -> str:
         lines.append(f"- {store['name']}: {store['mount_path']}/ ({access})")
         if store["description"]:
             lines.append(f"  Description: {store['description']}")
+        lines.append(index_line(store["mount_path"]))
         instructions = _instructions(stores, m, store)
         if instructions:
             lines.append("  Instructions:")
