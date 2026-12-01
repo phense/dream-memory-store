@@ -15,8 +15,10 @@ from . import adapters, doctor
 from .config import paths as get_paths
 from .dream import DreamOptions, Dreams
 from .evaluate import EvalOptions, Evaluator, evaluate_file, parse_store_map
-from .install import install_claude, settings_path
-from .mount import Mount, claude_commit, claude_permissions, claude_session_start, mount_note
+from . import routes as routing
+from .install import install, settings_path
+from .mount import (Mount, claude_permissions, commit, mount_note, payload_cwd, read_payload,
+                    session_start, session_start_output)
 from .sessions import Sessions
 from .store import StoreError, Stores
 
@@ -178,24 +180,44 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--limit", type=int, default=20)
 
     s = sub.add_parser("mount-note", help="the text that tells a session where its stores are")
-    s.add_argument("--store", action="append", required=True,
-                   help="store[:read_only|read_write[:preload-path]] (repeatable)")
+    s.add_argument("--store", action="append", default=[],
+                   help="store[:read_only|read_write[:preload-path]] (repeatable); without it,"
+                        " the routes in DMS_HOME/mounts.json for --cwd")
+    s.add_argument("--cwd", help="project directory the routes are matched against"
+                                 " (default: the current directory)")
     s = sub.add_parser("hook", help="session hooks")
-    s.add_argument("kind", choices=["claude-session-start", "claude-permissions",
-                                    "claude-commit"],
-                   help="claude-commit: for Stop/SessionEnd hooks; records and commits what the"
-                        " session wrote to its read_write stores")
-    s.add_argument("--store", action="append", required=True)
+    s.add_argument("kind", choices=["session-start", "commit", "claude-session-start",
+                                    "claude-permissions", "claude-commit"],
+                   help="session-start: mount note for a SessionStart hook; commit: for"
+                        " Stop/SessionEnd hooks, records and commits what the session wrote to"
+                        " its read_write stores; claude-*: the same for Claude Code")
+    s.add_argument("--client", choices=["claude", "codex", "agy"], default="claude",
+                   help="hook protocol of the agent (default claude)")
+    s.add_argument("--store", action="append", default=[],
+                   help="without it, the stores come from DMS_HOME/mounts.json, matched"
+                        " against the session's working directory")
 
-    s = sub.add_parser("install", help="write the hooks and permissions for stores into a"
-                                       " Claude Code settings.json")
-    s.add_argument("--claude", action="store_true", required=True,
-                   help="target Claude Code (the only target so far)")
+    s = sub.add_parser("routes", help="show which stores DMS_HOME/mounts.json gives a"
+                                      " project directory")
+    s.add_argument("--cwd", help="project directory (default: the current directory)")
+
+    s = sub.add_parser("install", help="write the hooks (and Claude Code permissions) for"
+                                       " stores into Claude Code, Codex or Antigravity")
+    target = s.add_mutually_exclusive_group(required=True)
+    target.add_argument("--claude", dest="target", action="store_const", const="claude",
+                        help="Claude Code: settings.json hooks and permissions")
+    target.add_argument("--codex", dest="target", action="store_const", const="codex",
+                        help="Codex: hooks.json")
+    target.add_argument("--agy", dest="target", action="store_const", const="agy",
+                        help="Antigravity: ~/.gemini/config/hooks.json")
     s.add_argument("--store", action="append", default=[],
                    help="store[:read_only|read_write[:preload-path]] (repeatable); every run"
                         " lists all stores, it replaces what an earlier run wrote")
+    s.add_argument("--routes", action="store_true",
+                   help="hooks pick the stores per session from DMS_HOME/mounts.json")
     s.add_argument("--scope", choices=["user", "project"], default="user",
-                   help="user: ~/.claude/settings.json; project: <dir>/.claude/settings.json")
+                   help="user: ~/.claude/settings.json or ~/.codex/hooks.json; project:"
+                        " <dir>/.claude/settings.json or <dir>/.codex/hooks.json")
     s.add_argument("--project-dir", help="project directory for --scope project (default: cwd)")
     s.add_argument("--settings", help="settings file to change (overrides --scope)")
     s.add_argument("--dry-run", action="store_true", help="print the result, change nothing")
@@ -238,6 +260,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--exclude-project", action="append",
                    help="skip sessions whose project path contains this, e.g. a subfolder"
                         " where tools run claude -p; repeat or separate with commas")
+    s.add_argument("--state", help="name of the run's state file (nightly-<name>.json,"
+                                   " default: the store's slug); give two runs into the same"
+                                   " store different names so each keeps its own last run")
     s.add_argument("--since", help="override the window start (default: last run, else 24h)")
     s.add_argument("--model", default=os.environ.get("DMS_MODEL", "sonnet"))
     s.add_argument("--instructions", default="")
@@ -456,7 +481,10 @@ def cmd_search(args, stores: Stores):
 
 def cmd_nightly(args, home: Path, stores: Stores, sessions: Sessions, dreams: Dreams):
     store = stores.get(args.store)
-    state_file = home / f"nightly-{store['slug']}.json"
+    key = args.state or store["slug"]
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", key):
+        raise ValueError(f"--state must be a plain name, not {key!r}")
+    state_file = home / f"nightly-{key}.json"
     state = json.loads(state_file.read_text()) if state_file.exists() else {}
     started = datetime.now(UTC)
     since = parse_since(args.since) if args.since else (
@@ -519,6 +547,31 @@ def eval_runner(*args, **kwargs):
     return run_claude(*args, **kwargs)
 
 
+def cmd_hook(args, paths, stores: Stores) -> int:
+    """Hooks never block the agent: an error in session-start becomes a visible line in the
+    session instead of a failed hook, and commit errors go to standard error only."""
+    kind = args.kind.removeprefix("claude-")
+    client = "claude" if args.kind.startswith("claude-") else args.client
+    if kind == "permissions":
+        out(claude_permissions(stores, parse_mounts(args.store)))
+        return 0
+    hook_input = sys.stdin.read() if not sys.stdin.isatty() else ""
+    try:
+        specs = args.store or routing.load(paths.home).select(
+            payload_cwd(read_payload(hook_input)) or os.getcwd())
+        mounts = parse_mounts(specs)
+        if kind == "session-start":
+            print(session_start(stores, mounts, client))
+        else:
+            print(commit(stores, mounts, hook_input, client))
+    except Exception as exc:  # noqa: BLE001 - a hook must not stop the session
+        message = f"Dream-Memory-Store: {type(exc).__name__}: {exc}"
+        print(message, file=sys.stderr)
+        print(session_start_output(client, "⚠️ " + message) if kind == "session-start"
+              else "{}")
+    return 0
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     paths = get_paths(Path(args.home) if args.home else None)
@@ -535,15 +588,17 @@ def main(argv=None) -> int:
         elif args.cmd == "dream":
             return cmd_dream(args, Dreams(paths), paths.home) or 0
         elif args.cmd == "mount-note":
-            print(mount_note(stores, parse_mounts(args.store)))
+            specs = args.store or routing.load(paths.home).select(args.cwd or os.getcwd())
+            if not specs:
+                raise ValueError("no --store given and no route in mounts.json for this"
+                                 " directory")
+            print(mount_note(stores, parse_mounts(specs)))
+        elif args.cmd == "routes":
+            cwd = args.cwd or os.getcwd()
+            out({"routes_file": str(routing.routes_path(paths.home)), "cwd": cwd,
+                 "stores": routing.load(paths.home).select(cwd)})
         elif args.cmd == "hook":
-            mounts = parse_mounts(args.store)
-            if args.kind == "claude-session-start":
-                print(claude_session_start(stores, mounts))
-            elif args.kind == "claude-commit":
-                print(claude_commit(stores, mounts, sys.stdin.read()))
-            else:
-                out(claude_permissions(stores, mounts))
+            return cmd_hook(args, paths, stores)
         elif args.cmd == "git":
             repo = stores.repo(stores.get(args.store))
             extra = args.args[1:] if args.args[:1] == ["--"] else args.args
@@ -554,12 +609,15 @@ def main(argv=None) -> int:
         elif args.cmd == "search":
             cmd_search(args, stores)
         elif args.cmd == "install":
-            if args.uninstall and args.store:
-                raise ValueError("--uninstall takes no --store")
-            out(install_claude(paths, stores, parse_mounts(args.store),
-                               settings=settings_path(args.scope, args.project_dir,
-                                                      args.settings),
-                               uninstall=args.uninstall, dry_run=args.dry_run))
+            if args.uninstall and (args.store or args.routes):
+                raise ValueError("--uninstall takes no --store or --routes")
+            if args.routes and args.store:
+                raise ValueError("give either --store or --routes")
+            specs = routing.load(paths.home).all_specs() if args.routes else args.store
+            out(install(paths, stores, parse_mounts(specs), target=args.target,
+                        settings=settings_path(args.scope, args.project_dir, args.settings,
+                                               args.target),
+                        uninstall=args.uninstall, dry_run=args.dry_run, routed=args.routes))
         elif args.cmd == "doctor":
             checks = doctor.run_checks(paths, stores)
             print(doctor.report(checks, as_json=args.json))

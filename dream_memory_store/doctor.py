@@ -211,6 +211,26 @@ def check_dreams(stores: Stores, alive=pid_alive) -> list[Check]:
     return checks
 
 
+def check_routes(paths: Paths, stores: Stores) -> list[Check]:
+    """``mounts.json``, if present: it parses, and every store it names exists."""
+    from . import routes as routing
+    from .cli import parse_mounts
+    from .store import StoreError
+
+    file = routing.routes_path(paths.home)
+    if not file.exists():
+        return []
+    try:
+        routes = routing.load(paths.home)
+        for spec in parse_mounts(routes.all_specs()):
+            stores.get(spec.store)
+    except (ValueError, KeyError, OSError, StoreError) as exc:
+        return [Check("routes", "fail", f"{file}: {exc}",
+                      "fix mounts.json; until then hooks mount nothing and say why")]
+    return [Check("routes", "ok", f"{len(routes.routes)} routes,"
+                                  f" default {len(routes.default)} stores")]
+
+
 def run_checks(paths: Paths, stores: Stores, *, claude=None, find_claude=None,
                env=None, alive=pid_alive) -> list[Check]:
     """All checks in order. ``claude(args) -> (exit code, stdout)`` and ``find_claude``
@@ -224,6 +244,7 @@ def run_checks(paths: Paths, stores: Stores, *, claude=None, find_claude=None,
                          "free space, or point TMPDIR at a larger disk"))
     for store in stores.list(include_archived=True):
         checks += check_store(stores, store)
+    checks += check_routes(paths, stores)
     checks += check_dreams(stores, alive)
     return checks
 

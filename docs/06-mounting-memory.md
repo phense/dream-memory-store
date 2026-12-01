@@ -9,7 +9,7 @@ version: 0.1.0
 depends_on: [C-050]
 assets: []
 last_reviewed: unreviewed
-summary: Mount a memory store in Claude Code with a SessionStart hook and permission rules, commit what sessions write, and give Codex or Antigravity the same mount note.
+summary: Mount memory stores in Claude Code, Codex and Antigravity with SessionStart hooks, pick the stores per project with routes, and commit what sessions write.
 ---
 
 # Giving your agents the memory
@@ -201,8 +201,7 @@ path but may still ask before reading it; the next block gives it read access.
       "Read(//home/you/.local/share/dream-memory-store/memory/team-wiki/**)"
      ],
      "deny": [
-      "Edit(//home/you/.local/share/dream-memory-store/memory/team-wiki/**)",
-      "Write(//home/you/.local/share/dream-memory-store/memory/team-wiki/**)"
+      "Edit(//home/you/.local/share/dream-memory-store/memory/team-wiki/**)"
      ]
     }
    }
@@ -214,8 +213,9 @@ path but may still ask before reading it; the next block gives it read access.
 
 The `Read` rule also covers Glob and Grep, so the agent can search the store without asking.
 The double slash marks an absolute path in Claude Code permission rules. A `read_only` mount
-gets the two `deny` rules; a `read_write` mount gets none and no write rule either, so writes
-into it follow your usual edit permissions.
+gets one `Edit` deny rule, which Claude Code applies to every file-editing tool (a `Write`
+deny rule would not be matched by its file permission checks); a `read_write` mount gets none
+and no write rule either, so writes into it follow your usual edit permissions.
 
 ### Claude Code by hand: record what a session writes
 
@@ -280,10 +280,95 @@ one commit at the end, register the same command under `SessionEnd` instead, or 
 A dream, including the nightly one, leaves a writable store writable, so a `read_write`
 mount keeps working after it.
 
-### Codex and Antigravity: put the note in the instruction file
+### One set of hooks for every project: routes
 
-These agents have no SessionStart hook that `dms` writes for, so the mount note goes into the
-instruction file they read, as plain text.
+A user-wide hook serves every project, but a project usually needs its own stores. Put the
+choice into `DMS_HOME/mounts.json` and install the hooks with `--routes`; at session start the
+hook reads the session's working directory and mounts the stores of the matching route.
+
+1. Write `mounts.json` in your data directory:
+
+   ```json
+   {
+     "default": ["general:read_only"],
+     "routes": [
+       {"project": "Claude/team-app",
+        "stores": ["team-wiki:read_write:/_pinned.md", "general"]}
+     ]
+   }
+   ```
+
+   `project` matches when it appears in the working directory as whole path segments:
+   `Claude/team-app` matches `/home/you/Claude/team-app/src` but not
+   `/home/you/Claude/team-app-old`. When several routes match, the longest `project` wins.
+   A directory no route matches gets `default`; leave `default` empty to mount nothing there.
+2. Check what a directory gets:
+
+   ```bash
+   dms routes --cwd ~/Claude/team-app
+   dms mount-note --cwd ~/Claude/team-app
+   ```
+
+3. Install the hooks without `--store`:
+
+   ```bash
+   dms install --claude --routes
+   ```
+
+The hook commands now carry no store list, so a change to `mounts.json` takes effect in the
+next session. For Claude Code the permission rules are written at install time for every
+store the routes name, `read_write` if any route writes to it, so run `dms install --claude
+--routes` again after you add a store to the file. `dms doctor` checks that the file parses
+and that every store in it exists. If the file is broken, the hook does not fail: the session
+starts with a one-line warning instead of the mount note.
+
+### Codex: the same hooks in hooks.json
+
+Codex reads hooks from `~/.codex/hooks.json` in the same layout as Claude Code and accepts the
+same `additionalContext` output, so the mount note reaches every Codex session too.
+
+1. Write the hooks:
+
+   ```bash
+   dms install --codex --routes
+   ```
+
+   or with fixed stores, `dms install --codex --store team-wiki:read_only`. The `SessionStart`
+   hook runs `dms hook session-start --client codex`, and for `read_write` mounts a `Stop`
+   hook runs `dms hook commit --client codex`.
+2. Start `codex` once in a terminal and trust the new hooks when it asks. Codex runs only
+   hooks it has trusted; an untrusted hook is skipped without a message in non-interactive
+   runs.
+3. Protect every store that is meant to be read-only, because Codex has no deny rules:
+
+   ```bash
+   dms store protect team-wiki
+   ```
+
+   `dms install` warns about each `read_only` store that is still writable.
+
+### Antigravity: an entry in ~/.gemini/config/hooks.json
+
+Antigravity (`agy`) reads its hooks from `~/.gemini/config/hooks.json`, one named entry per
+tool. Its payloads are camelCase, and a hook adds text to the session through `injectSteps`.
+
+1. Write the entry:
+
+   ```bash
+   dms install --agy --routes
+   ```
+
+   It adds an entry `dream-memory-store` with a `SessionStart` hook
+   (`dms hook session-start --client agy`), which takes the project from `workspacePaths`, and
+   for `read_write` mounts a `Stop` hook (`dms hook commit --client agy`), which records the
+   writes under the session's `conversationId`. Other entries in the file stay as they are.
+2. Protect the read-only stores as for Codex.
+
+`dms install --agy --uninstall` removes only the `dream-memory-store` entry.
+
+### Agents without hooks: put the note in the instruction file
+
+An agent that runs no hooks can still read the stores if its instruction file names them.
 
 1. Change to the project directory whose `AGENTS.md` the agent reads.
 2. Append the note:
@@ -292,18 +377,8 @@ instruction file they read, as plain text.
    dms mount-note --store team-wiki:read_only:/_pinned.md >> AGENTS.md
    ```
 
-3. For a `read_only` mount, protect the directory, because no permission rule stops these
-   agents from writing:
-
-   ```bash
-   dms store protect team-wiki
-   ```
-
-4. For a `read_write` mount, record what the agent wrote after the session:
-
-   ```bash
-   dms store sync team-wiki --actor codex
-   ```
+3. Protect `read_only` stores with `dms store protect <store>`, and after a session with a
+   `read_write` mount record what the agent wrote with `dms store sync <store> --actor <name>`.
 
 The text in `AGENTS.md` is a copy. Repeat step 2 (after removing the old note) when you
 change `_pinned.md`, the store description, or the data directory.

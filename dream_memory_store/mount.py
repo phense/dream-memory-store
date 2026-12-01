@@ -2,9 +2,10 @@
 
 In Managed Agents a short description of each mounted store (name, mount path, access,
 description, instructions) is added to the system prompt. Locally, ``mount_note`` builds
-the same text, and ``claude_session_start`` wraps it for a Claude Code SessionStart hook so
-every session starts with it. Codex and Antigravity read the same text from their
-instruction files (``dms mount-note >> AGENTS.md``) or their own session hooks.
+the same text, and ``session_start`` wraps it for the SessionStart hook of Claude Code, Codex
+or Antigravity so every session starts with it. Which stores a hook mounts comes from its
+``--store`` arguments or, without them, from the routes in ``DMS_HOME/mounts.json``
+(see ``routes``).
 
 Instructions are capped at 4,096 characters, as in Managed Agents. ``preload`` names a
 small file in the store (for example ``_pinned.md``) whose text is placed in the
@@ -88,27 +89,84 @@ def mount_note(stores: Stores, mounts: list[Mount]) -> str:
     return "\n".join(lines)
 
 
-def claude_session_start(stores: Stores, mounts: list[Mount]) -> str:
-    return json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
-                                              "additionalContext": mount_note(stores, mounts)}})
+CLIENTS = ("claude", "codex", "agy")
 
 
-def claude_commit(stores: Stores, mounts: list[Mount], hook_input: str = "") -> str:
-    """Stop / SessionEnd hook: what the session wrote to its read_write stores becomes one
-    commit per store, attributed to the session. Read-only mounts are left alone."""
+def read_payload(hook_input: str) -> dict:
+    """The JSON object a hook receives on standard input; anything else counts as empty."""
     try:
         event = json.loads(hook_input) if hook_input.strip() else {}
     except json.JSONDecodeError:
-        event = {}
-    session = str(event.get("session_id") or "unknown")
+        return {}
+    return event if isinstance(event, dict) else {}
+
+
+def payload_cwd(payload: dict) -> str | None:
+    """The session's working directory: ``cwd`` (Claude Code, Codex) or the first of
+    ``workspacePaths`` (Antigravity)."""
+    cwd = payload.get("cwd")
+    if isinstance(cwd, str) and cwd.strip():
+        return cwd
+    paths = payload.get("workspacePaths")
+    if isinstance(paths, list):
+        for item in paths:
+            if isinstance(item, str) and item.strip():
+                return item
+    return None
+
+
+def payload_session(payload: dict) -> str:
+    """``session_id`` (Claude Code, Codex) or ``conversationId`` (Antigravity)."""
+    for key in ("session_id", "conversationId"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return "unknown"
+
+
+def session_start_output(client: str, note: str) -> str:
+    """The mount note wrapped for the client's SessionStart hook.
+
+    Claude Code and Codex read ``hookSpecificOutput.additionalContext``; Antigravity adds
+    each ``injectSteps`` entry as an ephemeral message. No note gives an empty object."""
+    if client not in CLIENTS:
+        raise ValueError(f"client must be one of {', '.join(CLIENTS)}, not {client!r}")
+    if not note:
+        return "{}"
+    if client == "agy":
+        return json.dumps({"injectSteps": [{"ephemeralMessage": note}]})
+    return json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                              "additionalContext": note}})
+
+
+def session_start(stores: Stores, mounts: list[Mount], client: str = "claude") -> str:
+    return session_start_output(client, mount_note(stores, mounts) if mounts else "")
+
+
+def claude_session_start(stores: Stores, mounts: list[Mount]) -> str:
+    return session_start(stores, mounts, "claude")
+
+
+def commit(stores: Stores, mounts: list[Mount], hook_input: str = "",
+           client: str = "claude") -> str:
+    """Stop / SessionEnd hook: what the session wrote to its read_write stores becomes one
+    commit per store, attributed to the session. Read-only mounts are left alone."""
+    if client not in CLIENTS:
+        raise ValueError(f"client must be one of {', '.join(CLIENTS)}, not {client!r}")
+    event = read_payload(hook_input)
+    session = payload_session(event)
     actor = f"session:{session}"
+    name = event.get("hook_event_name") or event.get("hookEventName") or "hook"
     for m in mounts:
         if m.access != "read_write":
             continue
         stores.sync(m.store, actor=actor,
-                    message=f"Written during session {session}"
-                            f" ({event.get('hook_event_name', 'hook')}).")
-    return json.dumps({"suppressOutput": True})
+                    message=f"Written during {client} session {session} ({name}).")
+    return json.dumps({"suppressOutput": True}) if client == "claude" else "{}"
+
+
+def claude_commit(stores: Stores, mounts: list[Mount], hook_input: str = "") -> str:
+    return commit(stores, mounts, hook_input, "claude")
 
 
 def claude_permissions(stores: Stores, mounts: list[Mount]) -> dict:
@@ -119,5 +177,5 @@ def claude_permissions(stores: Stores, mounts: list[Mount]) -> dict:
         dirs.append(path)
         allow.append(f"Read(/{path}/**)")  # covers Read, Glob and Grep
         if m.access == "read_only":
-            deny += [f"Edit(/{path}/**)", f"Write(/{path}/**)"]
+            deny.append(f"Edit(/{path}/**)")  # Edit rules cover every file-editing tool
     return {"permissions": {"additionalDirectories": dirs, "allow": allow, "deny": deny}}

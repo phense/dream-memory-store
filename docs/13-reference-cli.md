@@ -22,7 +22,7 @@ same. Every command prints JSON on standard output unless the table says otherwi
 lines of a running dream go to standard error.
 
 ```text
-dms [--home HOME] {store,git,memory,version,session,dream,mount-note,hook,install,doctor,search,eval,nightly} ...
+dms [--home HOME] {store,git,memory,version,session,dream,mount-note,hook,routes,install,doctor,search,eval,nightly} ...
 ```
 
 A store argument (`<store>`) accepts the store's id (`memstore_…`), its slug or its name. A
@@ -202,19 +202,25 @@ otherwise with 1; the output's `status` and `error` say why.
 
 | Command | Options | What it does |
 |---|---|---|
-| `dms mount-note` | `--store SPEC`, required, repeatable, at most 8 | Prints the plain-text note that tells an agent where its stores are, with access and instructions. |
+| `dms mount-note` | `--store SPEC`, repeatable, at most 8; or `--cwd DIR` | Prints the plain-text note that tells an agent where its stores are, with access and instructions. Without `--store`, the stores of the [route](#routes) for `--cwd` (default: the current directory). |
 
 ## hook
 
 | Command | Arguments and options | What it does |
 |---|---|---|
-| `dms hook <kind>` | `kind`: `claude-session-start`, `claude-permissions` or `claude-commit`; `--store SPEC`, required, repeatable | See below. |
+| `dms hook <kind>` | `kind`: `session-start`, `commit`, `claude-session-start`, `claude-permissions` or `claude-commit`; `--client claude\|codex\|agy` (default `claude`); `--store SPEC`, repeatable | See below. Without `--store`, the stores come from the [route](#routes) for the working directory in the hook event (`cwd`, or the first of `workspacePaths`). |
 
 | Kind | Use as | Prints |
 |---|---|---|
 | `claude-session-start` | Claude Code `SessionStart` hook | `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<mount note>"}}` |
-| `claude-permissions` | One-time settings snippet for `settings.json` | `{"permissions": {"additionalDirectories": [...], "allow": ["Read(/<path>/**)", ...], "deny": [...]}}`; `deny` holds `Edit` and `Write` rules for `read_only` stores. |
+| `claude-permissions` | One-time settings snippet for `settings.json` | `{"permissions": {"additionalDirectories": [...], "allow": ["Read(/<path>/**)", ...], "deny": [...]}}`; `deny` holds one `Edit` rule per `read_only` store; Claude Code applies it to every file-editing tool. |
 | `claude-commit` | Claude Code `Stop` or `SessionEnd` hook | Reads the hook event from standard input, syncs every `read_write` store with actor `session:<session_id>`, prints `{"suppressOutput": true}`. `read_only` stores are left alone. |
+| `session-start` | `SessionStart` hook of the `--client` | Claude Code and Codex: as `claude-session-start`. Antigravity: `{"injectSteps": [{"ephemeralMessage": "<mount note>"}]}`. No stores: `{}`. |
+| `commit` | `Stop` hook of the `--client` | As `claude-commit`; the session id is `session_id` or Antigravity's `conversationId`. Prints `{"suppressOutput": true}` for Claude Code and `{}` for the others. |
+
+`session-start` and `commit` never fail the hook: on an error they print the message to
+standard error, `session-start` puts a one-line warning into the session instead of the
+note, and both exit 0.
 
 ### Mount specification
 
@@ -229,14 +235,25 @@ otherwise with 1; the output's `status` and `error` say why.
 The text of the preload file becomes the mount's instructions. Instructions longer than 4,096
 characters are cut and end with `[... cut at 4,096 characters ...]`.
 
+## routes
+
+`dms routes [--cwd DIR]` prints `{"routes_file", "cwd", "stores"}`: the mount specifications
+that `DMS_HOME/mounts.json` gives a session in `DIR` (default: the current directory).
+
+`mounts.json` holds `default` (a list of mount specifications) and `routes` (a list of
+`{"project", "stores"}`). `project` matches a working directory that contains it as whole
+path segments; the longest matching `project` wins; no match gives `default`. A missing file
+means no routes and an empty default. Each list holds at most 8 specifications.
+
 ## install
 
-Writes the hooks and permission rules for mounted stores into a Claude Code settings file.
+Writes the hooks for mounted stores into the configuration of Claude Code (`--claude`, with permission rules), Codex (`--codex`, `~/.codex/hooks.json`) or Antigravity (`--agy`, entry `dream-memory-store` in `~/.gemini/config/hooks.json`). Exactly one of the three is required. With `--routes` the stores come from `mounts.json`, and the hooks carry no `--store` and pick the stores per session; the Claude Code permission rules then cover every store the routes name. `--scope project` writes `<dir>/.codex/hooks.json` for Codex and is not available for Antigravity.
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--claude` | required | The target. Claude Code is the only one so far. |
-| `--store SPEC` | required unless `--uninstall`; repeatable | A [mount specification](#mount-specification). Every run lists all stores: it replaces what an earlier run wrote. |
+| `--store SPEC` | required unless `--uninstall` or `--routes`; repeatable | A [mount specification](#mount-specification). Every run lists all stores: it replaces what an earlier run wrote. |
+| `--routes` | off | Take the stores from [`mounts.json`](#routes) at session start. Not together with `--store`. |
 | `--scope user\|project` | `user` | `user` writes `~/.claude/settings.json`, `project` writes `<dir>/.claude/settings.json`. |
 | `--project-dir DIR` | current directory | The project directory for `--scope project`. |
 | `--settings FILE` | none | Write this file instead; overrides `--scope`. |
@@ -334,6 +351,7 @@ Imports new sessions and dreams over them in place.
 | `--project TEXT` | none | Only sessions whose project path contains `TEXT`. Repeat the option or separate values with commas for several projects; a session that matches more than one is dreamed over once. |
 | `--exclude-project TEXT` | none | Skip sessions whose project path contains `TEXT`, for example a subfolder where a tool runs `claude -p` on its own. Repeatable and comma-separated like `--project`. |
 | `--since WHEN` | last successful run, else 24 hours ago | Start of the window. |
+| `--state NAME` | the store's slug | Name of the state file `nightly-<NAME>.json`. Give two runs into the same store different names, for example one for Antigravity sessions without a project filter, so neither moves the other's window. Letters, digits, `.`, `_` and `-` only. |
 | `--model MODEL` | `$DMS_MODEL`, else `sonnet` | Model for every agent, organizer included. |
 | `--instructions TEXT` | `""` | Dream preferences. |
 | `--organize-every N` | `0` | As in `dms dream create`. |
@@ -344,7 +362,7 @@ Group size (20) and agent timeout (1800 seconds) keep their defaults. New and ch
 sessions are dreamed over in place as a chain of dreams of at most 100 sessions each (see
 [Chains of dreams](#chains-of-dreams)); a dream that does not complete stops the chain and the
 dreams after it are canceled. The start time of a run is saved in
-`<DMS_HOME>/nightly-<slug>.json` only when every dream completed, so a failed night keeps its
+`<DMS_HOME>/nightly-<slug>.json` (or `nightly-<NAME>.json` with `--state`) only when every dream completed, so a failed night keeps its
 window for the next run. Prints `{"since", "sessions", "dreams": [{"id", "status", "usage",
 "error"}]}` with every dream of the chain, plus `eval` with `--eval-questions`.
 
