@@ -54,11 +54,26 @@ use the default `~/.local/share/dream-memory-store`.
    entry without `domain` goes to `general`. With PostgreSQL, for example:
 
    ```bash
-   psql "<connection>" -c "\copy (select row_to_json(d) from (select domain, slug, title, body, dtype, status, created_at, updated_at, verified_at, project_scope from documents where status = 'active') d) to 'documents.jsonl'"
+   psql "<connection>" -At -o documents.jsonl -c "select row_to_json(d) from (select domain, slug, title, body, dtype, status, created_at, updated_at, verified_at, project_scope from documents where status = 'active') d"
    ```
 
+   `-At` prints each row as it is, one JSON object per line. Do not use `\copy ... to` for this:
+   the COPY text format escapes backslashes, so every `\n` or `\"` inside the JSON becomes
+   `\\n` or `\\"` and the file no longer parses. Check the result with
+   `python3 -c "import json,sys; [json.loads(l) for l in open(sys.argv[1])]" documents.jsonl`.
+
 2. Export the pinned rules as JSON Lines as well, one object per pin with the rule text in
-   `body`. Save them as `pins.jsonl`.
+   `body`. Save them as `pins.jsonl`. In agentic-rag the `pins` table usually holds only a
+   reference such as `[[slug]] — slug`; the rule text is the body of the pinned document. Join
+   the two, for example:
+
+   ```bash
+   psql "<connection>" -At -o pins.jsonl -c "select json_build_object('body', d.title || ': ' || d.body) from pins p join documents d on d.id = p.document_id where p.active"
+   ```
+
+   The script writes one bullet per pin into `_pinned.md`, and a mount preloads at most 4,096
+   characters of it. Long pinned documents exceed that quickly, so shorten the bodies to one
+   rule each, or write `_pinned.md` by hand and leave out `--pins`.
 3. Copy the uploader's `spool.sqlite`, if you want the transcript windows that never reached
    the server. The adapter opens it read-only.
 
