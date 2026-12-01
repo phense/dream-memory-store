@@ -412,7 +412,8 @@ The original transcripts stay in `<DMS_HOME>/sessions/`.
 place, and records it as a dream like any other (git commit, tag `dream/<id>`). Use it after
 changing instructions, or to give an index that has grown past 20 KB its levels without
 waiting for new sessions. `--instructions`, `--model` and `--detach` work as in
-`dms dream create`. This command has no counterpart in the Dreams API, which always takes
+`dms dream create`. It always waits for the result unless you pass `--detach`; there is no
+`--wait` option. This command has no counterpart in the Dreams API, which always takes
 sessions.
 
 ## Dream every night
