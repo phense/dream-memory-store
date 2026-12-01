@@ -164,3 +164,15 @@ def test_doctor_checks_routes(stores, home):
     assert names["routes"].status == "ok"
     routes_path(home.home).write_text(json.dumps({"default": ["missing"]}))
     assert doctor.check_routes(home, stores)[0].status == "fail"
+
+
+def test_nightly_state_name(stores, home, capsys, monkeypatch):
+    from dream_memory_store.sessions import Sessions
+    monkeypatch.setattr(Sessions, "import_source",
+                        lambda self, source, **kw: {"counts": {}, "sessions": []})
+    assert cli.main(["--home", str(home.home), "nightly", "--store", "general",
+                     "--source", "agy", "--state", "general-agy"]) == 0
+    assert (home.home / "nightly-general-agy.json").exists()
+    assert not (home.home / "nightly-general.json").exists()
+    assert cli.main(["--home", str(home.home), "nightly", "--store", "general",
+                     "--state", "../x"]) == 2

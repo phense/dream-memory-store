@@ -260,6 +260,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--exclude-project", action="append",
                    help="skip sessions whose project path contains this, e.g. a subfolder"
                         " where tools run claude -p; repeat or separate with commas")
+    s.add_argument("--state", help="name of the run's state file (nightly-<name>.json,"
+                                   " default: the store's slug); give two runs into the same"
+                                   " store different names so each keeps its own last run")
     s.add_argument("--since", help="override the window start (default: last run, else 24h)")
     s.add_argument("--model", default=os.environ.get("DMS_MODEL", "sonnet"))
     s.add_argument("--instructions", default="")
@@ -478,7 +481,10 @@ def cmd_search(args, stores: Stores):
 
 def cmd_nightly(args, home: Path, stores: Stores, sessions: Sessions, dreams: Dreams):
     store = stores.get(args.store)
-    state_file = home / f"nightly-{store['slug']}.json"
+    key = args.state or store["slug"]
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", key):
+        raise ValueError(f"--state must be a plain name, not {key!r}")
+    state_file = home / f"nightly-{key}.json"
     state = json.loads(state_file.read_text()) if state_file.exists() else {}
     started = datetime.now(UTC)
     since = parse_since(args.since) if args.since else (

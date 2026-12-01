@@ -351,6 +351,7 @@ Imports new sessions and dreams over them in place.
 | `--project TEXT` | none | Only sessions whose project path contains `TEXT`. Repeat the option or separate values with commas for several projects; a session that matches more than one is dreamed over once. |
 | `--exclude-project TEXT` | none | Skip sessions whose project path contains `TEXT`, for example a subfolder where a tool runs `claude -p` on its own. Repeatable and comma-separated like `--project`. |
 | `--since WHEN` | last successful run, else 24 hours ago | Start of the window. |
+| `--state NAME` | the store's slug | Name of the state file `nightly-<NAME>.json`. Give two runs into the same store different names, for example one for Antigravity sessions without a project filter, so neither moves the other's window. Letters, digits, `.`, `_` and `-` only. |
 | `--model MODEL` | `$DMS_MODEL`, else `sonnet` | Model for every agent, organizer included. |
 | `--instructions TEXT` | `""` | Dream preferences. |
 | `--organize-every N` | `0` | As in `dms dream create`. |
@@ -361,7 +362,7 @@ Group size (20) and agent timeout (1800 seconds) keep their defaults. New and ch
 sessions are dreamed over in place as a chain of dreams of at most 100 sessions each (see
 [Chains of dreams](#chains-of-dreams)); a dream that does not complete stops the chain and the
 dreams after it are canceled. The start time of a run is saved in
-`<DMS_HOME>/nightly-<slug>.json` only when every dream completed, so a failed night keeps its
+`<DMS_HOME>/nightly-<slug>.json` (or `nightly-<NAME>.json` with `--state`) only when every dream completed, so a failed night keeps its
 window for the next run. Prints `{"since", "sessions", "dreams": [{"id", "status", "usage",
 "error"}]}` with every dream of the chain, plus `eval` with `--eval-questions`.
 
