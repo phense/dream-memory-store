@@ -295,6 +295,10 @@ any git command. `dms store push` pushes `main` and all tags (`dream/…`, `pre-
 refuses while the store's directory holds changes that are not committed yet; run
 `dms store sync team-wiki` first.
 
+If you fetch or mirror a store's repository `DMS_HOME/git/team-wiki.git` directly, for
+example over SSH, and git fails with `Invalid path` after the data directory has moved, see
+[Troubleshooting T-07a](10-troubleshooting.md#t-07a-git-fails-with-invalid-path-after-moving-the-data-directory).
+
 On each machine that reads:
 
 1. Create a store for the copy. Its name does not have to match:

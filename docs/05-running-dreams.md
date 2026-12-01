@@ -426,13 +426,26 @@ dms nightly --store team-wiki --source claude-code,codex --project my-app
 
 - **Window.** The first run takes the last 24 hours. Each later run starts where the last
   successful one started. `--since` overrides the start. The time of the last run is kept in
-  `<DMS_HOME>/nightly-<store slug>.json`.
+  `<DMS_HOME>/nightly-<store slug>.json`, or in `<DMS_HOME>/nightly-<name>.json` with
+  `--state <name>`.
 - **Sources.** `--source` defaults to `claude-code,codex,agy`. `--project` skips sessions
   without a project path, which includes all Antigravity sessions; leave `agy` out when you
   filter by project. Several projects can feed one store:
   `--project my-app,my-lib` or `--project my-app --project my-lib`. `--exclude-project`
   leaves out sessions below such a path, for example `--exclude-project my-app/.cache`
   when a tool starts its own `claude -p` sessions there.
+- **Two runs into one store.** To add Antigravity sessions to a store that is fed by a
+  project filter, give it a second run without `--project` and with its own `--state`, so
+  the two runs keep separate windows:
+
+  ```bash
+  dms nightly --store team-wiki --source claude-code,codex --project my-app
+  dms nightly --store team-wiki --source agy --state agy
+  ```
+
+  The second run keeps its window in `<DMS_HOME>/nightly-agy.json`. Without `--state`
+  both would share `nightly-team-wiki.json`, and each run would move the start of the
+  other's next window.
 - **Batches.** More than 100 new sessions become a chain of dreams of up to 100 each, as with
   `dms dream create`. Every dream runs in place, with a group size of 20 and the same model
   for analyzers and organizer. `--model`, `--instructions`, `--organize-every` and

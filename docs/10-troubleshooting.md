@@ -23,8 +23,9 @@ dms doctor
 It checks the Claude Code CLI and its version, the login (or the token file and its mode),
 whether `ANTHROPIC_API_KEY` is set but ignored, git, whether `DMS_HOME` is writable, the free
 space there and in the temporary directory, and for every store its git repository,
-uncommitted files, memory count and the size of `_index.md`. It also finds dreams recorded
-as `running` whose process is gone. Each line starts with `ok`, `warn` or `fail`; a `warn` or
+uncommitted files, memory count and the size of `_index.md`. If `DMS_HOME/mounts.json`
+exists, it checks that the file parses and names only existing stores. It also finds dreams
+recorded as `running` whose process is gone. Each line starts with `ok`, `warn` or `fail`; a `warn` or
 `fail` line is followed by a `fix:` line, and the command exits with 1 if any check fails.
 `dms doctor --json` prints the same as JSON. Most entries below start from one of these
 lines.
@@ -319,6 +320,38 @@ git is installed.
 **Confirm it is resolved.** The next write prints no warning, and
 `dms git team-wiki status --short` prints nothing.
 
+### T-07a: git fails with "Invalid path" after moving the data directory
+
+**What you see.** You moved `DMS_HOME` to another directory or machine, or mirror a store's
+repository `DMS_HOME/git/team-wiki.git` elsewhere. A plain git command on that repository,
+for example a fetch or clone over SSH, fails with `Invalid path '/home/<old user>/…'`.
+`dms` itself keeps working.
+
+**What it usually means.** The repository was created by an earlier version that left the
+store's directory as an absolute path in its config (`core.worktree`). `dms` passes the
+directory on every git call and does not need the setting, but plain git uses it, and after
+a move the path no longer exists.
+
+**Check this first.**
+
+```bash
+git --git-dir "$DMS_HOME/git/team-wiki.git" config --get core.worktree
+```
+
+A path in the output confirms it. No output means the cause is elsewhere.
+
+**Fix.** Current versions remove the setting whenever they write to the store's repository,
+so the next write heals it: a dream, a `dms memory` write, `dms store remote`, or a
+`dms store sync` that finds changes. A sync without changes does not commit and leaves the
+setting in place. To remove it now:
+
+```bash
+dms git team-wiki config --unset-all core.worktree
+```
+
+**Confirm it is resolved.** The `git config --get core.worktree` above prints nothing, and
+the fetch or clone that failed succeeds.
+
 ### T-08: An agent cannot write to a store
 
 **What you see.** A Claude Code session with a `read_write` mount reports `Permission denied`
@@ -349,9 +382,11 @@ command and the `deny` list in your Claude Code settings for cause 2.
 - Cause 1: run `dms store protect team-wiki --writable`. The store stays writable after later
   dreams, `dms nightly` included, because a dream restores the protection the store had
   before it started.
-- Cause 2: change the mount to `team-wiki:read_write` in the `SessionStart` hook, run
-  `dms hook claude-permissions --store team-wiki:read_write`, and replace the old `deny`
-  rules with the new output.
+- Cause 2: run `dms install` again with the new access and every other store you mount,
+  for example `dms install --claude --store team-wiki:read_write`. It replaces the hooks and
+  the permission rules it wrote earlier, the old `deny` rule included. With routes, change the
+  entry to `team-wiki:read_write` in `DMS_HOME/mounts.json` and run
+  `dms install --claude --routes`, because the permission rules are written at install time.
 - Cause 3: make a writable copy with its history, `dms store clone team-wiki team-wiki-2`,
   and mount the copy.
 
@@ -366,30 +401,63 @@ has the actor `session:<id>`.
 
 ### T-09: A session starts without the memory
 
-**What you see.** Asked "Which memory stores do you have?", a new Claude Code session knows
-of none.
+**What you see.** Asked "Which memory stores do you have?", a new Claude Code, Codex or
+Antigravity session knows of none, or the session starts with a line such as
+`⚠️ Dream-Memory-Store: NotFound: memory store not found: team-wiki` instead of the mount
+note.
 
-**What it usually means.** The `SessionStart` hook ran but printed nothing usable. Common
-reasons: `dms` is not on the `PATH` of the hook, the hook uses a different data directory,
-the store name or the access is misspelled, or more than 8 stores are listed.
+**What it usually means.** A hook never blocks a session: when the `SessionStart` hook hits
+an error, it puts that one warning line into the session, writes the same message to
+standard error and exits with 0. No warning and no note means one of these:
 
-**Check this first.** Run the exact command from the hook in a terminal:
+1. The hook found no stores. With `--routes` the hooks carry no store list, and a working
+   directory that no route in `DMS_HOME/mounts.json` matches gets `default`; when that is
+   empty too, the hook prints `{}` and the session starts without a note.
+2. The hook did not run, or its command failed before `dms` started: a hand-written hook
+   calls `dms` by name and the hook's `PATH` does not include it, or the `dms` the hook
+   points at was moved. Codex skips hooks it has not been told to trust; in a non-interactive run it
+   does so without a message.
+
+With a warning line, the message names the problem: an unknown store (often because the hook
+uses a different data directory), a misspelled access, more than 8 stores, or a broken
+`mounts.json`.
+
+**Check this first.** With routes, ask which stores the project gets:
 
 ```bash
-dms hook claude-session-start --store team-wiki:read_only:/_pinned.md
+dms routes --cwd ~/projects/my-app
 ```
 
-A working command prints one JSON line with `hookSpecificOutput`. An error prints a JSON
-object with `error` on standard error, for example `memory store not found: team-wiki` or
-`at most 8 memory stores per session`.
+An empty `stores` list is cause 1. Otherwise run the exact command from the hook in a
+terminal; `dms install --dry-run` with the same options prints it under `hooks`:
+
+```bash
+echo '{"cwd": "'"$HOME"'/projects/my-app"}' | dms hook session-start --client codex
+```
+
+A working command prints one JSON line: `hookSpecificOutput` for Claude Code and Codex,
+`injectSteps` for Antigravity (`--client agy`, whose event names the project in
+`workspacePaths`). The warning line shows up in that output, and the bare message on
+standard error.
 
 **Fix.**
 
-- `command not found`: use the absolute path to `dms` in the hook command.
-- `memory store not found`: check the name with `dms store list`, and add `--home <dir>` to
-  the hook command if your data directory is not the default.
-- `access must be read_only or read_write`: correct the second part of the `--store` value.
-- `at most 8 memory stores per session`: mount fewer stores.
+- Empty `stores`: add a route for the project, or a `default`, to `mounts.json`. Check that
+  `project` appears in the working directory as whole path segments. The next session picks
+  up the change. For Claude Code, run `dms install --claude --routes` again if the route names
+  a store the file did not name before, so the permission rules cover it.
+- `command not found`: run `dms install` again from the `dms` you want the hooks to use. It
+  writes the absolute path of the running `dms`.
+- `memory store not found`: check the name with `dms store list`. If your data directory is
+  not the default, run `dms --home <dir> install …` so the hook commands carry `--home`.
+- `access must be read_only or read_write`: correct the second part of the mount
+  specification.
+- `at most 8 memory stores per session`, or `has more than 8 stores` from `mounts.json`:
+  mount fewer stores.
+- A `JSONDecodeError` or a message naming `mounts.json`: fix the file; `dms doctor` shows the
+  same error in its `routes` line.
+- Codex runs no hooks: start `codex` once in a terminal and trust the hooks when it asks.
+  `dms install --codex` reminds you of this in `next` whenever it changes the file.
 
 **Confirm it is resolved.** A new session names `team-wiki` and its path when asked.
 
