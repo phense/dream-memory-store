@@ -213,7 +213,7 @@ otherwise with 1; the output's `status` and `error` say why.
 | Kind | Use as | Prints |
 |---|---|---|
 | `claude-session-start` | Claude Code `SessionStart` hook | `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<mount note>"}}` |
-| `claude-permissions` | One-time settings snippet for `settings.json` | `{"permissions": {"additionalDirectories": [...], "allow": ["Read(/<path>/**)", ...], "deny": [...]}}`; `deny` holds `Edit` and `Write` rules for `read_only` stores. |
+| `claude-permissions` | One-time settings snippet for `settings.json` | `{"permissions": {"additionalDirectories": [...], "allow": ["Read(/<path>/**)", ...], "deny": [...]}}`; `deny` holds one `Edit` rule per `read_only` store; Claude Code applies it to every file-editing tool. |
 | `claude-commit` | Claude Code `Stop` or `SessionEnd` hook | Reads the hook event from standard input, syncs every `read_write` store with actor `session:<session_id>`, prints `{"suppressOutput": true}`. `read_only` stores are left alone. |
 | `session-start` | `SessionStart` hook of the `--client` | Claude Code and Codex: as `claude-session-start`. Antigravity: `{"injectSteps": [{"ephemeralMessage": "<mount note>"}]}`. No stores: `{}`. |
 | `commit` | `Stop` hook of the `--client` | As `claude-commit`; the session id is `session_id` or Antigravity's `conversationId`. Prints `{"suppressOutput": true}` for Claude Code and `{}` for the others. |

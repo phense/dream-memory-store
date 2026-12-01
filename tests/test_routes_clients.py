@@ -144,8 +144,7 @@ def test_install_claude_routed_permissions_cover_all_routed_stores(stores, home,
     assert result["hooks"]["SessionStart"] == "/opt/venv/bin/dms hook session-start --client claude"
     assert sorted(result["permissions"]["additionalDirectories"]) == [
         f"{root}/general", f"{root}/ops", f"{root}/web"]
-    assert f"Write(/{root}/ops/**)" not in result["permissions"]["deny"]
-    assert f"Write(/{root}/web/**)" in result["permissions"]["deny"]
+    assert result["permissions"]["deny"] == [f"Edit(/{root}/general/**)", f"Edit(/{root}/web/**)"]
 
 
 def test_cli_install_routes_and_routes_command(stores, home, tmp_path, capsys):

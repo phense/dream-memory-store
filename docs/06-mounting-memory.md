@@ -201,8 +201,7 @@ path but may still ask before reading it; the next block gives it read access.
       "Read(//home/you/.local/share/dream-memory-store/memory/team-wiki/**)"
      ],
      "deny": [
-      "Edit(//home/you/.local/share/dream-memory-store/memory/team-wiki/**)",
-      "Write(//home/you/.local/share/dream-memory-store/memory/team-wiki/**)"
+      "Edit(//home/you/.local/share/dream-memory-store/memory/team-wiki/**)"
      ]
     }
    }
@@ -214,8 +213,9 @@ path but may still ask before reading it; the next block gives it read access.
 
 The `Read` rule also covers Glob and Grep, so the agent can search the store without asking.
 The double slash marks an absolute path in Claude Code permission rules. A `read_only` mount
-gets the two `deny` rules; a `read_write` mount gets none and no write rule either, so writes
-into it follow your usual edit permissions.
+gets one `Edit` deny rule, which Claude Code applies to every file-editing tool (a `Write`
+deny rule would not be matched by its file permission checks); a `read_write` mount gets none
+and no write rule either, so writes into it follow your usual edit permissions.
 
 ### Claude Code by hand: record what a session writes
 

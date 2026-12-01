@@ -177,5 +177,5 @@ def claude_permissions(stores: Stores, mounts: list[Mount]) -> dict:
         dirs.append(path)
         allow.append(f"Read(/{path}/**)")  # covers Read, Glob and Grep
         if m.access == "read_only":
-            deny += [f"Edit(/{path}/**)", f"Write(/{path}/**)"]
+            deny.append(f"Edit(/{path}/**)")  # Edit rules cover every file-editing tool
     return {"permissions": {"additionalDirectories": dirs, "allow": allow, "deny": deny}}

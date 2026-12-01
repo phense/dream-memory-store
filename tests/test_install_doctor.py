@@ -60,8 +60,7 @@ def test_install_adds_hooks_and_permissions_and_keeps_foreign_settings(home, tmp
     perms = data["permissions"]
     assert perms["allow"] == ["Bash(git status)", f"Read(/{root}/team-wiki/**)",
                               f"Read(/{root}/notes/**)"]
-    assert perms["deny"] == ["Read(./.env)", f"Edit(/{root}/team-wiki/**)",
-                             f"Write(/{root}/team-wiki/**)"]
+    assert perms["deny"] == ["Read(./.env)", f"Edit(/{root}/team-wiki/**)"]
     assert perms["additionalDirectories"] == [f"{root}/team-wiki", f"{root}/notes"]
 
 
