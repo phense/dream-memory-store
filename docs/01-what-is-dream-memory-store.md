@@ -76,7 +76,7 @@ by plain Python code. That code spends no tokens and always runs the same steps.
 - **You run nothing in the background.** A store is a directory; a dream is a command you
   start by hand or from cron. Between dreams there is no process to keep alive.
 - **Any agent that can read files can use a store.** Claude Code gets it through a
-  SessionStart hook; Codex and Antigravity read the same text from their instruction files.
+  SessionStart hook, and Codex and Antigravity get the same text from theirs.
   See [Giving your agents the memory](06-mounting-memory.md).
 - **Your data stays in one directory on your machine.** Stores, sessions and dream records
   live under `~/.local/share/dream-memory-store` by default. During a dream, the transcripts

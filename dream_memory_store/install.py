@@ -1,5 +1,16 @@
-"""``dms install --claude``: write the hooks and permissions for mounted stores into a
-Claude Code ``settings.json``.
+"""``dms install``: write the hooks (and for Claude Code the permissions) for mounted stores
+into the configuration of Claude Code, Codex or Antigravity.
+
+- ``--claude``: ``~/.claude/settings.json`` (hooks and permissions, described below).
+- ``--codex``: ``~/.codex/hooks.json``, same hook layout as Claude Code, no permissions;
+  Codex asks the user to trust new or changed hooks before it runs them.
+- ``--agy``: ``~/.gemini/config/hooks.json``, one entry named ``dream-memory-store`` with a
+  ``SessionStart`` and, for ``read_write`` mounts, a ``Stop`` hook.
+
+The stores come from ``--store`` arguments, or with ``--routes`` from ``DMS_HOME/mounts.json``
+at session start (the hook then carries no ``--store`` and picks the stores by the session's
+working directory). For Claude Code with ``--routes``, the permission rules cover every store
+the routes name.
 
 What it writes, for the stores given with ``--store``:
 
@@ -31,7 +42,9 @@ from .config import Paths, builtin_home
 from .mount import Mount, claude_permissions
 from .store import Stores
 
-HOOK_RE = re.compile(r"\bhook\s+claude-(session-start|commit)\b")
+HOOK_RE = re.compile(r"\bhook\s+(?:claude-)?(session-start|commit)\b")
+AGY_KEY = "dream-memory-store"
+TARGETS = ("claude", "codex", "agy")
 PERMISSION_KEYS = ("additionalDirectories", "allow", "deny")
 
 
@@ -64,16 +77,36 @@ def mount_spec(mount: Mount) -> str:
     return spec + (f":{mount.preload}" if mount.preload else "")
 
 
-def hook_commands(base: list[str], mounts: list[Mount]) -> dict[str, str | None]:
+def hook_commands(base: list[str], mounts: list[Mount], client: str = "claude",
+                  routed: bool = False) -> dict[str, str | None]:
+    """The SessionStart and Stop commands. With ``routed`` the hooks carry no ``--store`` and
+    read ``mounts.json`` at run time; ``mounts`` then only decides whether a Stop hook is
+    needed (some route mounts a store ``read_write``)."""
     def command(kind: str, selected: list[Mount]) -> str:
-        args = [*base, "hook", kind]
-        for m in selected:
-            args += ["--store", mount_spec(m)]
+        if client == "claude" and not routed:
+            args = [*base, "hook", f"claude-{kind}"]  # the form earlier versions wrote
+        else:
+            args = [*base, "hook", kind, "--client", client]
+        if not routed:
+            for m in selected:
+                args += ["--store", mount_spec(m)]
         return shlex.join(args)
 
     writable = [m for m in mounts if m.access == "read_write"]
-    return {"SessionStart": command("claude-session-start", mounts),
-            "Stop": command("claude-commit", writable) if writable else None}
+    return {"SessionStart": command("session-start", mounts),
+            "Stop": command("commit", writable) if writable else None}
+
+
+def merged_mounts(specs: list[Mount]) -> list[Mount]:
+    """One mount per store from all route entries: ``read_write`` if any entry writes."""
+    by_store: dict[str, Mount] = {}
+    for m in specs:
+        known = by_store.get(m.store)
+        if known is None:
+            by_store[m.store] = Mount(m.store, m.access)
+        elif m.access == "read_write":
+            known.access = "read_write"
+    return list(by_store.values())
 
 
 def _own_permission(entry: object, root: str) -> bool:
@@ -149,12 +182,18 @@ def merge(data: dict, commands: dict[str, str | None], rules: dict,
 
 
 def settings_path(scope: str, project_dir: str | None = None,
-                  settings: str | None = None) -> Path:
+                  settings: str | None = None, target: str = "claude") -> Path:
     if settings:
         return Path(settings).expanduser()
+    folder = {"claude": ".claude", "codex": ".codex"}.get(target)
+    if target == "agy":
+        if scope == "project":
+            raise ValueError("Antigravity has no project hooks file; use --settings")
+        return Path.home() / ".gemini" / "config" / "hooks.json"
+    name = "settings.json" if target == "claude" else "hooks.json"
     if scope == "project":
-        return Path(project_dir or os.getcwd()).expanduser() / ".claude" / "settings.json"
-    return Path.home() / ".claude" / "settings.json"
+        return Path(project_dir or os.getcwd()).expanduser() / folder / name
+    return Path.home() / folder / name
 
 
 def _read(path: Path) -> dict:
@@ -187,37 +226,94 @@ def _write(path: Path, data: dict) -> Path | None:
 
 def install_claude(paths: Paths, stores: Stores, mounts: list[Mount], *, settings: Path,
                    uninstall: bool = False, dry_run: bool = False,
-                   base: list[str] | None = None) -> dict:
+                   base: list[str] | None = None, routed: bool = False) -> dict:
     """Merge (or with ``uninstall`` remove) the hooks and permissions in ``settings``."""
+    return install(paths, stores, mounts, target="claude", settings=settings,
+                   uninstall=uninstall, dry_run=dry_run, base=base, routed=routed)
+
+
+NO_RULES = {"permissions": {key: [] for key in PERMISSION_KEYS}}
+
+
+def strip_agy(data: dict) -> dict:
+    if not isinstance(data, dict):
+        raise ValueError("Antigravity hooks must be a JSON object")
+    result = deepcopy(data)
+    result.pop(AGY_KEY, None)
+    return result
+
+
+def merge_agy(data: dict, commands: dict[str, str | None]) -> dict:
+    result = strip_agy(data)
+    entry: dict = {"enabled": True}
+    for event, command in commands.items():
+        if command:
+            entry[event] = [{"type": "command", "command": command, "timeout": 30}]
+    result[AGY_KEY] = entry
+    return result
+
+
+def _mount_warnings(stores: Stores, mounts: list[Mount], target: str) -> list[str]:
+    warnings = []
+    for m in mounts:
+        slug = stores.get(m.store)["slug"]
+        if m.access == "read_write" and stores.is_protected(m.store):
+            warnings.append(f"store {slug} is protected; run `dms store protect {slug}"
+                            f" --writable` so the session can write to it")
+        elif m.access == "read_only" and target != "claude" and not stores.is_protected(m.store):
+            warnings.append(f"store {slug} is writable and {target} has no deny rules; run"
+                            f" `dms store protect {slug}` to keep it read-only")
+    return warnings
+
+
+def install(paths: Paths, stores: Stores, mounts: list[Mount], *, target: str, settings: Path,
+            uninstall: bool = False, dry_run: bool = False, base: list[str] | None = None,
+            routed: bool = False) -> dict:
+    """Merge (or with ``uninstall`` remove) this tool's hooks in a client's ``settings``.
+
+    ``routed``: ``mounts`` are all entries of ``mounts.json``; the hooks pick per session."""
+    if target not in TARGETS:
+        raise ValueError(f"target must be one of {', '.join(TARGETS)}")
     before = _read(settings)
     warnings: list[str] = []
+    rules = None
     if uninstall:
         commands: dict[str, str | None] = {}
-        after = strip_own(before, paths.memory_root)
-        rules = None
+        after = (strip_agy(before) if target == "agy"
+                 else strip_own(before, paths.memory_root))
     else:
         if not mounts:
-            raise ValueError("give at least one --store (or --uninstall)")
-        if len(mounts) > 8:
+            raise ValueError("give at least one --store, routes with stores (or --uninstall)")
+        if routed:
+            mounts = merged_mounts(mounts)
+        elif len(mounts) > 8:
             raise ValueError("at most 8 memory stores per session")
-        rules = claude_permissions(stores, mounts)  # also checks that every store exists
-        commands = hook_commands(base or dms_command(paths.home), mounts)
-        after = merge(before, commands, rules, paths.memory_root)
         for m in mounts:
-            if m.access == "read_write" and stores.is_protected(m.store):
-                slug = stores.get(m.store)["slug"]
-                warnings.append(f"store {slug} is protected; run `dms store protect {slug}"
-                                f" --writable` so the session can write to it")
+            stores.get(m.store)  # every store must exist
+        commands = hook_commands(base or dms_command(paths.home), mounts, target, routed)
+        if target == "claude":
+            rules = claude_permissions(stores, mounts)
+            after = merge(before, commands, rules, paths.memory_root)
+        elif target == "codex":
+            after = merge(before, commands, NO_RULES, paths.memory_root)
+        else:
+            after = merge_agy(before, commands)
+        warnings = _mount_warnings(stores, mounts, target)
     changed = after != before
     backup = None
     if changed and not dry_run:
         backup = _write(settings, after)
-    result: dict = {"settings": str(settings), "action": "uninstall" if uninstall else "install",
+    result: dict = {"target": target, "settings": str(settings),
+                    "action": "uninstall" if uninstall else "install",
                     "changed": changed, "dry_run": dry_run,
                     "backup": str(backup) if backup else None}
     if not uninstall:
         result["hooks"] = {k: v for k, v in commands.items() if v}
-        result["permissions"] = rules["permissions"]
+        if rules is not None:
+            result["permissions"] = rules["permissions"]
+        if target == "codex" and changed:
+            result["next"] = ("start codex once interactively and trust the new hooks;"
+                              " untrusted hooks do not run")
     if dry_run:
         result["would_write"] = after
     if warnings:

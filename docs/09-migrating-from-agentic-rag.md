@@ -217,6 +217,33 @@ full comparison is pending.
 | Time per question | about 10 s | about 25 s |
 | "Not found" answers | 2 of 12 | 5 of 12 |
 
+### Switch your agents over
+
+When the comparison satisfies you, replace agentic-rag in the agents' configuration. Do it
+per agent, and keep the agentic-rag database until you are sure you will not go back.
+
+1. Write `DMS_HOME/mounts.json` with one route per project, mounting the store that used to
+   be the project's domain (see
+   [Giving your agents the memory](06-mounting-memory.md#one-set-of-hooks-for-every-project-routes)).
+   Give the store with the former pins its `_pinned.md` as preload.
+2. Remove the agentic-rag hooks and MCP servers: in Claude Code the hooks that run
+   `agentic_rag.hooks.*` in `~/.claude/settings.json` and the servers in `~/.claude.json`;
+   in Codex the same hooks in `~/.codex/hooks.json` and the `[mcp_servers.agentic-rag*]`
+   tables in `~/.codex/config.toml`; in Antigravity the `agentic-rag` entry in
+   `~/.gemini/config/hooks.json` and the servers in `~/.gemini/config/mcp_config.json`.
+3. Install the store hooks for each agent:
+
+   ```bash
+   dms install --claude --routes
+   dms install --codex --routes
+   dms install --agy --routes
+   ```
+
+4. Replace instructions that tell agents to call `memory_search` or `memory_save` with the
+   mount note's way of working: read the store, and write into a `read_write` store.
+5. Import the new sessions every night with `dms nightly`, including `--source agy` if you
+   use Antigravity.
+
 ## Check that it worked
 
 - `dms dream list --limit 20` shows the migration dreams as `completed`.
