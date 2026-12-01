@@ -155,7 +155,7 @@ Dreams.
 | | `--wait` | off | Run the dream now and print the finished dream. For a chain: run its dreams one after another, stop at the first that does not complete. |
 | | `--detach` | off | Start the dream in a background process; the printed dream gains a `log` path, `records/<dream>.log`. For a chain: one background process runs `dms dream run-chain` over all its dreams and logs to `records/<first dream>.log`. |
 | | `--keep-inputs` | off | Keep the read-only copies of the transcripts in `records/<dream>/inputs/` after the dream ends. Without it they are deleted at the end, whatever the status. |
-| `dms dream organize` | `--store STORE` (required), `--model`, `--instructions`, `--detach` | `sonnet` | Creates and runs an organize-only dream: no sessions, in place, only the final organizer pass. Exit code 1 unless it completes. |
+| `dms dream organize` | `--store STORE` (required), `--model`, `--instructions`, `--detach` | `--model`: `$DMS_MODEL`, else `sonnet` | Creates and runs an organize-only dream: no sessions, in place, only the final organizer pass. Exit code 1 unless it completes. |
 | `dms dream run <dream>` | | | Runs a `pending` dream in the foreground and prints the finished dream. |
 | `dms dream run-chain <dream> [<dream> ...]` | | | Runs the given dreams one after another in the foreground: `pending` ones run, `completed` ones are skipped, and the first that ends otherwise (or is already `failed` or `canceled`) stops the chain; the dreams after it stay `pending`. Prints `{"dreams": [...]}` with every given dream, plus `next` after a stop (see below). Exit code 0 only if all completed, otherwise 1. |
 | `dms dream resume <dream>` | | | For a `failed` or `canceled` dream: creates a new dream over its sessions that no dream has analyzed into its output store yet, with the same model, instructions and options, in place into that output store, and `options.resumed_from` set to `<dream>`. With no session left it creates an organize-only dream. Prints the new dream. Any other status is refused (`ValueError`, exit 2). |
@@ -213,7 +213,7 @@ otherwise with 1; the output's `status` and `error` say why.
 | Kind | Use as | Prints |
 |---|---|---|
 | `claude-session-start` | Claude Code `SessionStart` hook | `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "<mount note>"}}` |
-| `claude-permissions` | One-time settings snippet for `settings.json` | `{"permissions": {"additionalDirectories": [...], "allow": ["Read(/<path>/**)", ...], "deny": [...]}}`; `deny` holds one `Edit` rule per `read_only` store; Claude Code applies it to every file-editing tool. |
+| `claude-permissions` | One-time settings snippet for `settings.json` | `{"permissions": {"additionalDirectories": [...], "allow": ["Read(/<path>/**)", ...], "deny": [...]}}`; `deny` holds one `Edit` rule per `read_only` store; Claude Code applies it to every file-editing tool. Reads no routes: it covers only the stores given with `--store`, and without `--store` prints empty lists. |
 | `claude-commit` | Claude Code `Stop` or `SessionEnd` hook | Reads the hook event from standard input, syncs every `read_write` store with actor `session:<session_id>`, prints `{"suppressOutput": true}`. `read_only` stores are left alone. |
 | `session-start` | `SessionStart` hook of the `--client` | Claude Code and Codex: as `claude-session-start`. Antigravity: `{"injectSteps": [{"ephemeralMessage": "<mount note>"}]}`. No stores: `{}`. |
 | `commit` | `Stop` hook of the `--client` | As `claude-commit`; the session id is `session_id` or Antigravity's `conversationId`. Prints `{"suppressOutput": true}` for Claude Code and `{}` for the others. |
@@ -251,22 +251,45 @@ Writes the hooks for mounted stores into the configuration of Claude Code (`--cl
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--claude` | required | The target. Claude Code is the only one so far. |
+| `--claude` | one of the three is required | Claude Code: hooks and permission rules in `settings.json`. |
+| `--codex` | | Codex: hooks in `hooks.json`, no permission rules. |
+| `--agy` | | Antigravity: the entry `dream-memory-store` in `~/.gemini/config/hooks.json`. |
 | `--store SPEC` | required unless `--uninstall` or `--routes`; repeatable | A [mount specification](#mount-specification). Every run lists all stores: it replaces what an earlier run wrote. |
 | `--routes` | off | Take the stores from [`mounts.json`](#routes) at session start. Not together with `--store`. |
-| `--scope user\|project` | `user` | `user` writes `~/.claude/settings.json`, `project` writes `<dir>/.claude/settings.json`. |
+| `--scope user\|project` | `user` | `user` writes `~/.claude/settings.json` (Claude Code) or `~/.codex/hooks.json` (Codex); `project` writes `<dir>/.claude/settings.json` or `<dir>/.codex/hooks.json`. Antigravity has only the user file; `--agy --scope project` fails, use `--settings` for another file. |
 | `--project-dir DIR` | current directory | The project directory for `--scope project`. |
 | `--settings FILE` | none | Write this file instead; overrides `--scope`. |
 | `--dry-run` | off | Print the result, change nothing. |
-| `--uninstall` | off | Remove only the entries `dms install` wrote. Takes no `--store`. |
+| `--uninstall` | off | Remove only the entries `dms install` wrote. Takes no `--store` and no `--routes`. |
 
-What it writes:
+What it writes for Claude Code and Codex:
 
 | Key | Entry |
 |---|---|
-| `hooks.SessionStart` | `{"hooks": [{"type": "command", "command": "<dms> hook claude-session-start --store …"}]}` with every `--store`. |
-| `hooks.Stop` | The same with `hook claude-commit` and only the `read_write` stores; left out when there is none. |
-| `permissions.additionalDirectories`, `permissions.allow`, `permissions.deny` | The entries of `dms hook claude-permissions` for the same stores, appended to the existing lists. Empty lists are not created. |
+| `hooks.SessionStart` | `{"hooks": [{"type": "command", "command": "<command>"}]}`, the command as in the table below. |
+| `hooks.Stop` | The same with the commit command and only the `read_write` stores; left out when there is none. |
+| `permissions.additionalDirectories`, `permissions.allow`, `permissions.deny` | Claude Code only: the entries of `dms hook claude-permissions` for the same stores, appended to the existing lists. Empty lists are not created. With `--routes`, the stores are every store `mounts.json` names, `read_write` if any entry writes to it. |
+
+For Antigravity it sets one top-level key and leaves the rest of the file alone:
+
+```json
+{"dream-memory-store": {"enabled": true,
+  "SessionStart": [{"type": "command", "command": "<command>", "timeout": 30}],
+  "Stop": [{"type": "command", "command": "<command>", "timeout": 30}]}}
+```
+
+`Stop` is left out when no store is `read_write`.
+
+| Target | SessionStart command | Stop command |
+|---|---|---|
+| `--claude` with `--store` | `<dms> hook claude-session-start --store …` with every `--store` | `<dms> hook claude-commit --store …` with the `read_write` stores |
+| `--claude --routes` | `<dms> hook session-start --client claude` | `<dms> hook commit --client claude` |
+| `--codex`, `--agy` with `--store` | `<dms> hook session-start --client codex` (or `agy`) `--store …` | `<dms> hook commit --client codex` (or `agy`) `--store …` with the `read_write` stores |
+| `--codex --routes`, `--agy --routes` | `<dms> hook session-start --client codex` (or `agy`) | `<dms> hook commit --client codex` (or `agy`) |
+
+With `--routes` the commands carry no `--store`; the hook picks the stores from
+`mounts.json` when the session starts. The `Stop` hook is written when some entry in the file
+mounts a store `read_write`.
 
 `<dms>` is the absolute path of the running `dms` script, or the absolute path of the Python
 interpreter followed by `-m dream_memory_store` when `dms` was started as a module. When the
@@ -274,18 +297,23 @@ data directory is not `~/.local/share/dream-memory-store`, `--home <absolute pat
 Arguments are quoted for the shell.
 
 `dms install` recognises its own entries by content: hook handlers whose command contains
-`dms` or `dream_memory_store` and `hook claude-session-start` or `hook claude-commit`, and
-permission entries that point into `<DMS_HOME>/memory/`. Before it adds new entries it
-removes these; a hook entry or list left empty by that removal is removed too. Every other
-key, hook and rule stays. When the result differs from the file, the file is first copied to
+`dms` or `dream_memory_store` and `hook session-start` or `hook commit`, with or without the
+`claude-` prefix, and permission entries that point into `<DMS_HOME>/memory/`. Before it
+adds new entries it removes these; a hook entry or list left empty by that removal is removed
+too. In the Antigravity file its entry is the key `dream-memory-store`, replaced as a whole.
+Every other key, hook and rule stays. When the result differs from the file, the file is first copied to
 `<file>.dms-backup-<YYYYMMDDTHHMMSSffffffZ>` (UTC) and then replaced. An unchanged result
 writes nothing.
 
-Prints `{"settings", "action", "changed", "dry_run", "backup"}`; an install adds `hooks`
-(the commands) and `permissions` (the rules), a dry run adds `would_write` (the whole
-resulting file), and `warnings` lists `read_write` stores whose directory is protected. An
-unknown store fails with `not_found`; a settings file whose `hooks` or `permissions` are not
-JSON objects, or whose hook event is not an array, fails with `ValueError` (exit 2).
+Prints `{"target", "settings", "action", "changed", "dry_run", "backup"}`; an install adds
+`hooks` (the commands) and, for Claude Code, `permissions` (the rules). A Codex install that
+changes the file, or would change it with `--dry-run`, adds `next`: start `codex` once
+interactively and trust the new hooks, because untrusted hooks do not run. A dry run adds `would_write` (the whole resulting file).
+`warnings` lists `read_write` stores whose directory is protected and, for Codex and
+Antigravity, which have no deny rules, `read_only` stores whose directory is still writable;
+each warning names the `dms store protect` command that fixes it. An unknown store fails with
+`not_found`; a settings or hooks file whose `hooks` or `permissions` are not JSON objects, or
+whose hook event is not an array, fails with `ValueError` (exit 2).
 
 ## doctor
 
@@ -305,6 +333,7 @@ JSON objects, or whose hook event is not an array, fails with `ValueError` (exit
 | `store <slug>: git` | Repository present and `git status --porcelain` empty; shows HEAD. | No repository, git error, or uncommitted paths in the mount. | |
 | `store <slug>: memories` | Up to 9,000 memories. | More than 9,000. | 10,000 or more. |
 | `store <slug>: index` | `_index.md` up to 20 KB, or none yet. | Larger than 20 KB. | |
+| `routes` | Only when `DMS_HOME/mounts.json` exists: it parses and every store it names exists; shows the number of routes and of default stores. | | The file does not parse, has the wrong shape, or names an unknown store; until it is fixed, hooks that read it mount nothing and say why. |
 | `dream <id>` | A dream recorded as `running` whose process is alive. | | A `running` dream without a live process; fix: `dms dream cancel <id> && dms dream resume <id> --wait`. |
 
 Archived stores are checked too. The calls to `claude` run with the agents' environment, so
@@ -322,7 +351,7 @@ Scores how well the stores answer a questions file, and keeps a history of the s
 
 | Command | Arguments and options | Default | What it does and prints |
 |---|---|---|---|
-| `dms eval` | `--questions FILE` | required | A JSON list of `{"id", "domain", "question", "facts"}`. Every question is answered by one isolated agent per system and run, then graded by a judge agent that counts the `facts` the answer states. Prints `{"summary": {<system>: {...}}, "out", "history"}`. |
+| `dms eval` or `dms eval run` | `--questions FILE` | required | A JSON list of `{"id", "domain", "question", "facts"}`. Every question is answered by one isolated agent per system and run, then graded by a judge agent that counts the `facts` the answer states. Prints `{"summary": {<system>: {...}}, "out", "history"}`. |
 | | `--store-map MAP` | none | `domain=store,…`: the store for a domain. Without an entry, the store whose name, slug or id equals the domain. The store named `general` (or mapped as `general`) is mounted next to it if it exists. A domain without a store fails with `not_found` before any agent runs. |
 | | `--systems LIST` | `dms` | Comma-separated: `dms` (the stores, Read, Glob and Grep scoped to their directories) and `rag` (an agentic-rag MCP server, read-only). Other names fail with `ValueError`. |
 | | `--runs N` | `1` | Answers per question and system. |
@@ -383,7 +412,8 @@ window for the next run. Prints `{"since", "sessions", "dreams": [{"id", "status
 | `precondition_failed` | `--precondition` does not match the memory's `content_sha256`. |
 | `memory_limit_exceeded` | The write would take the store over 10,000 memories. |
 | `KeyError` | Unknown session, dream or source. |
-| `ValueError` | Dream rule broken: session count, archived input store, wrong status for run, resume, cancel or archive; a source without discovery and no `refs`; an access other than `read_only` or `read_write`, or more than 8 stores, in `--store`; `dms eval` without `--questions`, with an unknown system, or with a question that lacks a field; `dms install` without `--store`, or with `--store` and `--uninstall`; a Claude settings file that is not valid JSON or has the wrong shape. |
+| `ValueError` | Dream rule broken: session count, archived input store, wrong status for run, resume, cancel or archive; a source without discovery and no `refs`; an access other than `read_only` or `read_write`, or more than 8 stores, in `--store`; `dms eval` without `--questions`, with an unknown system, or with a question that lacks a field; `dms install` without stores (`give at least one --store, routes with stores (or --uninstall)`, also when `mounts.json` names none), with `--store` and `--routes`, with `--uninstall` and `--store` or `--routes`, or with `--agy --scope project`; a settings or hooks file of Claude Code, Codex or Antigravity that has the wrong shape; a `mounts.json` with the wrong shape; `dms mount-note` without `--store` in a directory no route matches and without a default. |
+| `JSONDecodeError` | A settings, hooks or `mounts.json` file that is not valid JSON. |
 
 ## Limits and defaults
 
