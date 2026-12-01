@@ -388,6 +388,14 @@ change `_pinned.md`, the store description, or the data directory.
 - In Claude Code, start a new session and ask "Which memory stores do you have?" The answer
   names `team-wiki` and its path. Ask a question the store answers; the agent reads
   `_index.md` and then the linked files.
+- In Codex, start `codex` in a terminal, trust the hooks if it asks, and ask the same
+  question. If it knows no store, run `dms install --codex --dry-run` with the same options:
+  `changed: false` means the hooks are in place, so look at trust and routes next.
+- In Antigravity, start a new conversation in the project's workspace and ask the same
+  question. `~/.gemini/config/hooks.json` holds the entry `dream-memory-store` with
+  `"enabled": true`.
+- With routes, `dms routes --cwd <project directory>` lists the stores the session should
+  name.
 - With a `read_only` mount, ask the agent to add a line to a file in the store. Claude Code
   refuses because of the deny rule.
 - With a `read_write` mount, let the agent write one file, wait for its answer to finish,

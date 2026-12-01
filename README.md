@@ -89,6 +89,9 @@ dms doctor
 
 `dms install --claude` adds the SessionStart hook and the permission rules to
 `~/.claude/settings.json`, so every new Claude Code session gets the store's mount note.
+`dms install --codex` and `dms install --agy` do the same for Codex and Antigravity, and with
+`--routes` the hooks pick each project's stores from `mounts.json` in the data directory;
+[Giving agents the memory](docs/06-mounting-memory.md) covers both.
 `dms doctor` checks the login, git, disk space and the stores.
 [Quick start: your first dream](docs/03-quick-start.md) walks through each step and shows
 the output.

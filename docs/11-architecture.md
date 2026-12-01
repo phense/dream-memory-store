@@ -39,6 +39,7 @@ graph LR
     cli --> sessions[sessions.py]
     cli --> store[store.py]
     cli --> mount[mount.py]
+    cli --> routes[routes.py]
     dream --> runner[runner.py]
     dream --> store
     dream --> sessions
@@ -67,9 +68,10 @@ graph LR
 | `sessions.py` | The session registry: import, render once, store under `sessions/<id>.txt`, update in place when the text changed. |
 | `runner.py` | Runs one agent as an isolated `claude -p` process and returns its result, usage and cost. |
 | `dream.py` | The dream resource (create, get, list, cancel, archive) and the pipeline that runs analyzers and organizer passes. |
-| `mount.py` | The mount note, the Claude Code hooks and the permission snippet. |
-| `install.py` | `dms install --claude`: merges the hooks and permission rules into a Claude Code `settings.json` and removes them again. |
-| `doctor.py` | `dms doctor`: checks the Claude CLI, login, git, disk space, every store and stale dreams. |
+| `mount.py` | The mount note, the hook payloads and outputs of Claude Code, Codex and Antigravity, and the Claude Code permission snippet. |
+| `routes.py` | `DMS_HOME/mounts.json`: which stores a session gets, chosen by its working directory. |
+| `install.py` | `dms install --claude`, `--codex` and `--agy`: merges the hooks (and for Claude Code the permission rules) into the client's settings or hooks file and removes them again. |
+| `doctor.py` | `dms doctor`: checks the Claude CLI, login, git, disk space, every store, `mounts.json` and stale dreams. |
 | `evaluate.py` | `dms eval`: isolated agents answer a questions file from the stores (and optionally agentic-rag), a judge scores them, and each run is appended to `eval/history.jsonl`. |
 | `cli.py` | The `dms` command line, including `nightly`. |
 | `prompts/` | Anthropic's cookbook prompts, unchanged. `analyzer_system.md` and `organizer_system.md` are used; `lead_system.md` and `work_request.md` ship for reference and are not loaded. |

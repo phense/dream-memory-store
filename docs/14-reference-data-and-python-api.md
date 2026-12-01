@@ -42,15 +42,19 @@ variable change it. The directories are created on first use.
 | `records/<dream-id>.log` | | Output of a dream started with `--detach`; for a chain, the log of the whole chain under the first dream's id. |
 | `git/<slug>.git` | `git/` is `0700` | The store's git repository; its work tree is `memory/<slug>/`. Tags: `dream/<dream-id>` on the result of a completed dream, `pre-dream/<dream-id>` on the state an in-place dream started from. A shared store has the remote `origin` and, after a pull, `refs/remotes/origin/main`. During a rebuild `<slug>.git.rebuild` and `<slug>.git.old` exist briefly. |
 | `locks/<memstore-id>.lock` | | File locked with `flock` while a store is written. |
-| `nightly-<slug>.json` | | `{"last_run": "<ISO time>"}` of the last fully completed `dms nightly`. |
+| `mounts.json` | | Optional. The routes: which stores a session gets, chosen by its working directory. Written by you, read by the hooks, `dms routes`, `dms mount-note`, `dms install --routes` and `dms doctor`. Format: [routes in the CLI reference](13-reference-cli.md#routes). |
+| `nightly-<state>.json` | | `{"last_run": "<ISO time>"}` of the last fully completed `dms nightly`; `<state>` is the `--state` name, by default the store's slug. |
 | `eval/history.jsonl` | | One JSON line per `dms eval` run, see [Eval history](#eval-history). |
 | `eval/results-<YYYYMMDDTHHMMSSZ>.json` | | Results of a `dms eval` run without `--out`: `{"summary", "results", "history"}`. |
 
 Outside `DMS_HOME`, the agent runner reads `~/.config/dream-memory-store/claude-oauth-token`
-if it exists (see [Environment variables](#environment-variables)). `dms install --claude`
-writes a Claude Code `settings.json` (by default `~/.claude/settings.json`) and, before it
-changes an existing one, copies it to `settings.json.dms-backup-<YYYYMMDDTHHMMSSffffffZ>` in
-the same directory. The backups are never removed by `dms`.
+if it exists (see [Environment variables](#environment-variables)). `dms install` writes the
+settings or hooks file of one client: `--claude` a Claude Code `settings.json` (by default
+`~/.claude/settings.json`), `--codex` a Codex `hooks.json` (by default
+`~/.codex/hooks.json`), `--agy` the Antigravity `~/.gemini/config/hooks.json`. Before it
+changes an existing file, it copies it to `<file name>.dms-backup-<YYYYMMDDTHHMMSSffffffZ>`
+in the same directory, for example `hooks.json.dms-backup-…`. The backups are never removed
+by `dms`.
 
 ### Files inside a store
 
@@ -194,7 +198,7 @@ Each `dms eval` run appends one line to `eval/history.jsonl`:
 | Variable | Read by | Effect |
 |---|---|---|
 | `DMS_HOME` | `config.default_home` | Data directory. Default `~/.local/share/dream-memory-store`. |
-| `DMS_MODEL` | `dms dream create`, `dms nightly`, `dms eval` | Default of `--model`. Default `sonnet`. |
+| `DMS_MODEL` | `dms dream create`, `dms dream organize`, `dms nightly`, `dms eval` | Default of `--model`. Default `sonnet`. |
 | `DMS_PARALLEL` | `dms dream create`, `dms nightly` | Default of `--parallel`. Default `4`. |
 | `DMS_CLAUDE_BIN` | runner | Path of the Claude Code CLI. Default: `claude` on `PATH`. |
 | `DMS_USE_API_KEY` | runner | `1` keeps `ANTHROPIC_API_KEY` in the agents' environment. Otherwise it is removed so the local Claude login is used. |
@@ -328,7 +332,7 @@ password), `open_stores(paths) -> Stores`. Constants: `MAX_MEMORIES`,
 | `text` | `text(session_id: str) -> str` | the rendered transcript |
 | `list` | `list(source=None, project=None, since=None, limit=None)` | session dicts; `project` matches any part of the project path (`*` = any text), `since` compares `imported_at` |
 | `add` | `add(t: Transcript, limits: Limits \| None = None)` | `(session dict, "created" \| "updated" \| "unchanged")` |
-| `import_source` | `import_source(source: str, refs=None, since: float \| None = None, project=None, limits=None)` | `{"counts", "sessions", "errors"}`; `since` is a POSIX timestamp |
+| `import_source` | `import_source(source: str, refs=None, since: float \| None = None, project=None, limits=None, exclude: list[str] \| None = None)` | `{"counts", "sessions", "errors"}`; `since` is a POSIX timestamp; `exclude` skips sessions whose project path contains any of its entries, counted as `skipped` |
 
 ### Dreams (`dream_memory_store.dream`)
 
@@ -337,7 +341,7 @@ Claude Code agents, as the tests do.
 
 | Method | Signature | Returns |
 |---|---|---|
-| `create` | `create(store: str, session_ids: list[str], model: str = "sonnet", instructions: str = "", options: DreamOptions \| None = None)` | dream dict, `pending`; `ValueError` outside 1 to 100 sessions or for an archived store |
+| `create` | `create(store: str, session_ids: list[str], model: str = "sonnet", instructions: str = "", options: DreamOptions \| None = None, organize_only: bool = False)` | dream dict, `pending`; `ValueError` outside 1 to 100 sessions or for an archived store. With `organize_only` (a local extension, used by `dms dream organize`) it takes no sessions, sets `in_place` and `final_organize`, and runs only the final organizer pass; `ValueError` if `session_ids` is not empty |
 | `get` | `get(dream_id: str)` | dream dict with `"type": "dream"`; `KeyError` if missing |
 | `list` | `list(include_archived: bool = False, limit: int = 20)` | dream dicts, newest first, at most 100 |
 | `cancel` | `cancel(dream_id: str)` | dream dict |
@@ -403,9 +407,18 @@ organizer_model=model)`. Otherwise the analyzers and organizer run on the models
 |---|---|---|
 | `Mount` | dataclass `Mount(store: str, access: str = "read_only", instructions: str = "", preload: str \| None = None)` | |
 | `mount_note` | `mount_note(stores: Stores, mounts: list[Mount]) -> str` | the note; `ValueError` for more than 8 mounts |
-| `claude_session_start` | `claude_session_start(stores, mounts) -> str` | SessionStart hook JSON |
-| `claude_commit` | `claude_commit(stores, mounts, hook_input: str = "") -> str` | syncs `read_write` mounts, returns `{"suppressOutput": true}` |
+| `index_line` | `index_line(mount_path) -> str` | the note's line about a store's `_index.md`: entries, size, group indexes, and a hint to grep it above 20 KB |
+| `session_start` | `session_start(stores, mounts, client: str = "claude") -> str` | the note wrapped for the client's SessionStart hook; `{}` without mounts |
+| `session_start_output` | `session_start_output(client: str, note: str) -> str` | `hookSpecificOutput.additionalContext` for `claude` and `codex`, `{"injectSteps": [{"ephemeralMessage": …}]}` for `agy`, `{}` for an empty note; `ValueError` for another client |
+| `commit` | `commit(stores, mounts, hook_input: str = "", client: str = "claude") -> str` | syncs `read_write` mounts with actor `session:<id>`; returns `{"suppressOutput": true}` for `claude`, `{}` for the others |
+| `read_payload` | `read_payload(hook_input: str) -> dict` | the hook event from standard input; anything that is not a JSON object counts as `{}` |
+| `payload_cwd` | `payload_cwd(payload: dict) -> str \| None` | `cwd`, or the first entry of `workspacePaths` (Antigravity) |
+| `payload_session` | `payload_session(payload: dict) -> str` | `session_id`, or `conversationId` (Antigravity), else `unknown` |
+| `claude_session_start` | `claude_session_start(stores, mounts) -> str` | `session_start(stores, mounts, "claude")` |
+| `claude_commit` | `claude_commit(stores, mounts, hook_input: str = "") -> str` | `commit(stores, mounts, hook_input, "claude")` |
 | `claude_permissions` | `claude_permissions(stores, mounts) -> dict` | settings snippet |
+
+`CLIENTS` is `("claude", "codex", "agy")`.
 
 `Mount.instructions` is available only from Python; on the command line the instructions
 come from the preload file.
@@ -414,13 +427,33 @@ come from the preload file.
 
 | Name | Signature | Returns |
 |---|---|---|
-| `install_claude` | `install_claude(paths, stores, mounts: list[Mount], *, settings: Path, uninstall=False, dry_run=False, base: list[str] \| None = None) -> dict` | the result `dms install` prints; `base` replaces the command prefix from `dms_command` |
-| `settings_path` | `settings_path(scope: str, project_dir=None, settings=None) -> Path` | the settings file for `user` or `project` scope, or `settings` |
+| `install` | `install(paths, stores, mounts: list[Mount], *, target: str, settings: Path, uninstall=False, dry_run=False, base: list[str] \| None = None, routed=False) -> dict` | the result `dms install` prints. `target` is `claude`, `codex` or `agy`; `base` replaces the command prefix from `dms_command`; with `routed`, `mounts` are all entries of `mounts.json` and the hooks carry no `--store` |
+| `install_claude` | `install_claude(paths, stores, mounts, *, settings: Path, uninstall=False, dry_run=False, base=None, routed=False) -> dict` | `install` with `target="claude"` |
+| `settings_path` | `settings_path(scope: str, project_dir=None, settings=None, target: str = "claude") -> Path` | the settings or hooks file of `target` for `user` or `project` scope, or `settings`; `ValueError` for `agy` with `project` scope |
 | `dms_command` | `dms_command(home: Path, *, argv0=None, executable=None) -> list[str]` | the absolute command prefix a hook uses, with `--home` for a non-default home |
-| `hook_commands` | `hook_commands(base, mounts) -> dict` | `{"SessionStart": str, "Stop": str \| None}` |
-| `merge` | `merge(data: dict, commands: dict, rules: dict, memory_root: Path) -> dict` | settings with the previous own entries replaced |
+| `hook_commands` | `hook_commands(base, mounts, client: str = "claude", routed: bool = False) -> dict` | `{"SessionStart": str, "Stop": str \| None}`; `Stop` only when a mount is `read_write`. `claude` without `routed` writes `hook claude-session-start`/`claude-commit`, every other case `hook session-start`/`commit --client <client>`; with `routed` no `--store` |
+| `merged_mounts` | `merged_mounts(specs: list[Mount]) -> list[Mount]` | one mount per store, `read_write` if any entry writes to it |
+| `merge` | `merge(data: dict, commands: dict, rules: dict, memory_root: Path) -> dict` | settings with the previous own entries replaced (Claude Code, Codex) |
 | `strip_own` | `strip_own(data: dict, memory_root: Path) -> dict` | settings without the own entries |
+| `merge_agy` | `merge_agy(data: dict, commands: dict) -> dict` | Antigravity hooks with the entry `dream-memory-store` replaced: `enabled`, and per event one command with a 30-second `timeout` |
+| `strip_agy` | `strip_agy(data: dict) -> dict` | Antigravity hooks without the entry `dream-memory-store` |
 | `is_own_command` | `is_own_command(command) -> bool` | whether a hook command was written by `dms install` |
+
+Constants: `TARGETS` (`("claude", "codex", "agy")`) and `AGY_KEY` (`"dream-memory-store"`).
+
+### Routes (`dream_memory_store.routes`)
+
+| Name | Signature | Returns |
+|---|---|---|
+| `Route` | dataclass `Route(project: str, stores: list[str])` | |
+| `Routes` | dataclass `Routes(routes: list[Route] = [], default: list[str] = [])` | |
+| `Routes.select` | `select(cwd: str \| Path \| None) -> list[str]` | the mount arguments for a session in `cwd`: the route whose `project` appears there as whole path segments, the longest if several match; `default` when none does |
+| `Routes.all_specs` | `all_specs() -> list[str]` | every mount argument in the file, `default` first, then the routes in order |
+| `parse` | `parse(data: object, source: str = "mounts.json") -> Routes` | `ValueError` when `data` is not an object, `routes` is not a list, a route lacks a non-empty `project`, a list is not a list of mount arguments, or holds more than 8 |
+| `load` | `load(home: Path) -> Routes` | the routes of `home`; an empty `Routes` when the file is missing; `json.JSONDecodeError` when it is not valid JSON |
+| `routes_path` | `routes_path(home: Path) -> Path` | `home/mounts.json` |
+
+`ROUTES_FILE` is `"mounts.json"`.
 
 `config.builtin_home() -> Path` returns `~/.local/share/dream-memory-store`, the home used
 when neither `--home` nor `DMS_HOME` is given.

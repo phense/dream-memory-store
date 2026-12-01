@@ -241,8 +241,11 @@ per agent, and keep the agentic-rag database until you are sure you will not go 
 
 4. Replace instructions that tell agents to call `memory_search` or `memory_save` with the
    mount note's way of working: read the store, and write into a `read_write` store.
-5. Import the new sessions every night with `dms nightly`, including `--source agy` if you
-   use Antigravity.
+5. Import the new sessions every night with `dms nightly`. Antigravity sessions carry no
+   project path, so a run with `--project` skips them. If you use Antigravity, add a second
+   run without `--project` and with its own state file, for example
+   `dms nightly --store <store> --source agy --state agy` (see
+   [Running dreams](05-running-dreams.md#dream-every-night)).
 
 ## Check that it worked
 
