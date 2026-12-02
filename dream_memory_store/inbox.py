@@ -18,8 +18,10 @@ A note is one Markdown file. Optional frontmatter decides what happens to it:
 
 Handled notes move to ``done/<YYYY-MM>/``; an action note gets ``<note>.result.json`` next to it
 and a line in ``DMS_HOME/records/inbox-actions.jsonl``. A note name may be used again: a note
-whose text differs from the one already dreamed under that name is a new note and gets its own
-dream, and a name already taken in ``done/`` or ``rejected/`` is filed as ``<name>-2.md``,
+that comes after the earlier note under its name was filed (or whose text differs from the one
+dreamed under that name) is a new note and gets its own dream, even when its text and mtime are
+the same; only a note a stopped run dreamed but did not file is filed without a second dream. A
+name already taken in ``done/`` or ``rejected/`` is filed as ``<name>-2.md``,
 ``<name>-3.md``, ... (the record's ``filed_as``), so nothing filed earlier is overwritten. A
 note whose frontmatter is invalid or names a file the store never had moves to ``rejected/``
 with the reason, and changes nothing.
@@ -42,6 +44,7 @@ import re
 import sys
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 from . import adapters, ids
@@ -234,24 +237,55 @@ class Inbox:
         text = render(loaded[0], session["id"])
         return hashlib.sha256(text.encode()).hexdigest() == session["digest"]
 
+    @staticmethod
+    def _filed_after(f: Path, session: dict) -> bool:
+        """Whether ``done/`` holds a copy of ``f`` (same name or its ``-N`` variant, same bytes)
+        filed after ``session`` was imported. Notes filed before filing released their session
+        left it under the note's key; this tells such a note sent again apart from one that a
+        stopped run dreamed and left behind."""
+        done = f.parent / "done"
+        if not done.is_dir():
+            return False
+        name = re.compile(re.escape(f.stem) + r"(?:-\d+)?" + re.escape(f.suffix) + r"\Z")
+        try:
+            imported = datetime.fromisoformat(session["imported_at"].replace("Z", "+00:00"))
+            data = f.read_bytes()
+            for month in done.iterdir():
+                for c in month.iterdir() if month.is_dir() else ():
+                    if (name.match(c.name) and c.is_file()  # ctime: when it was filed
+                            and c.stat().st_ctime >= imported.timestamp()
+                            and c.read_bytes() == data):
+                        return True
+        except (OSError, ValueError, KeyError):
+            return False
+        return False
+
     def _dreamed(self, f: Path, done: set[str]) -> str | None:
         """The session id when the note, with its current text, was already dreamed into the
-        store (a run that stopped before filing it away); otherwise None."""
+        store but not filed away (a run that stopped in between); otherwise None. Filing
+        releases the note's session (see ``_release``), so a note sent again after it was
+        filed, even with the same text and mtime, is a new note."""
         sid = self._session_id(f)
-        if sid and sid in done and self._holds_current_text(f, self.sessions.get(sid)):
+        if not sid or sid not in done:
+            return None
+        session = self.sessions.get(sid)
+        if self._holds_current_text(f, session) and not self._filed_after(f, session):
             return sid
         return None
 
+    def _release(self, key: str, sid: str) -> None:
+        """Re-key session ``sid`` so the note's key (its path) is free: the next note under
+        that name is imported as a new session instead of updating one counted as done."""
+        self.sessions.db.execute("update sessions set external_id=? where id=? and"
+                                 " external_id=?", (f"{key}~{sid}", sid, key))
+
     def _release_reused_name(self, f: Path, done: set[str]) -> None:
-        """A note that reuses the name of a note already dreamed into the store, with other
-        text, is a new note. Re-key the old session so the import creates a new one instead of
-        updating a session that every dream check counts as done."""
+        """A note under the name of a note already dreamed and filed (other text, or a filed
+        copy with the same bytes) is a new note: free the name before the import."""
         sid = self._session_id(f)
         if not sid or sid not in done or self._dreamed(f, done):
             return
-        key = self._key(f)
-        self.sessions.db.execute("update sessions set external_id=? where id=? and"
-                                 " external_id=?", (f"{key}~{sid}", sid, key))
+        self._release(self._key(f), sid)
         self.progress(f"{f.parent.name}: {f.name} reuses the name of a note dreamed before"
                       f" ({sid}); dreaming it as a new note")
 
@@ -383,7 +417,9 @@ class Inbox:
                                   f" {sid}; left in place")
                     ok = False
                     continue
+            key = self._key(note.path)
             self._file_away(box, note, "done", record)
+            self._release(key, sid)  # filed: the name is free for the next note
         return ok
 
     def _dream_of(self, store: dict, sid: str, finished: list[dict]) -> dict | None:
@@ -410,7 +446,8 @@ class Inbox:
                            allowed: set[str]) -> dict:
         dream = self._dream_of(store, sid, finished)
         record = self._record(store, note, status="applied" if dream else "not_dreamed",
-                              dream=dream and dream["id"], changed=None, out_of_scope=None)
+                              dream=dream and dream["id"], session=sid, changed=None,
+                              out_of_scope=None)
         start = ((dream or {}).get("report") or {}).get("restore_point") or {}
         if dream and start.get("type") == "git_tag":
             end = f"dream/{dream['id']}" if dream["status"] == "completed" else "HEAD"

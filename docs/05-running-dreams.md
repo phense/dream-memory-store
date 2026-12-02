@@ -580,12 +580,13 @@ is not restored; add it back by hand or let the next dream's organizer do it.
 
 Handled notes move to `done/<YYYY-MM>/`; a removal or correction leaves
 `<note>.result.json` next to it and a line in `<DMS_HOME>/records/inbox-actions.jsonl`.
-A note name can be used again. A note whose text differs from the note dreamed earlier under
-the same name is a new note and gets its own dream. If `done/<YYYY-MM>/` or `rejected/`
-already holds that name, the note is filed as `<note>-2.md` (then `-3`, …) with its result
-next to it, and the result's `filed_as` names the file; nothing filed earlier is
-overwritten. A note that was dreamed but not yet moved, because a run stopped in between, is
-moved without a second dream.
+A note name can be used again. Once a note is filed, its name is free: the next note under
+that name is a new note and gets its own dream, even when it is an identical copy with the
+same modification time (as `cp -p` or `rsync -t` leave it). If `done/<YYYY-MM>/` or
+`rejected/` already holds that name, the note is filed as `<note>-2.md` (then `-3`, …) with
+its result next to it, and the result's `filed_as` names the file; nothing filed earlier is
+overwritten. Only a note that was dreamed but not yet moved, because a run stopped in between,
+is moved without a second dream; its result names the earlier dream.
 
 A note with invalid frontmatter, a special file (`_index.md`, `_pinned.md`, …) or a target
 the store never had moves to `rejected/` with the reason and changes nothing; the run then

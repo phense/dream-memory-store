@@ -1,6 +1,7 @@
 """Store inboxes, removal and correction notes, and standing store rules (fake runner, no tokens)."""
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -420,3 +421,79 @@ def test_a_dreamed_but_unfiled_note_is_filed_without_a_second_dream(home, world,
     result = json.loads(next((box / "done").rglob("fix.md.result.json")).read_text())
     assert result["status"] == "applied" and result["dream"]
     assert result["changed"] == ["/money.md"]
+
+
+def resend_with_old_mtime(box: Path, name: str, text: str, stat) -> Path:
+    path = note(box, name, text)
+    os.utime(path, (stat.st_atime, stat.st_mtime))  # as cp -p or rsync -t would leave it
+    return path
+
+
+FIX = "---\naction: correct\ntargets: [money]\nreason: privacy\n---\nEDIT money.md\n"
+
+
+def test_an_identical_note_sent_again_after_filing_is_dreamed_again(home, world):
+    _, _, box = world
+    stat = note(box, "fix.md", FIX).stat()
+    first = EditingRunner()
+    assert Inbox(home, runner=first, progress=lambda m: None).run_store("general")
+    resend_with_old_mtime(box, "fix.md", FIX, stat)
+    plan = Inbox(home, runner=Runner(), progress=lambda m: None).plan_store("general")
+    assert [n["status"] for n in plan["notes"]] == ["to_dream"]
+    second = EditingRunner()
+    assert Inbox(home, runner=second, progress=lambda m: None).run_store("general")
+    assert len(second.analyzer_systems()) == 1
+    old = json.loads(next((box / "done").rglob("fix.md.result.json")).read_text())
+    new = json.loads(next((box / "done").rglob("fix-2.md.result.json")).read_text())
+    assert new["status"] == "applied" and new["dream"] and new["dream"] != old["dream"]
+    assert new["session"] and new["session"] != old["session"]
+
+
+def test_an_identical_resend_of_a_note_filed_before_sessions_were_released_is_dreamed(
+        home, world):
+    """Sessions of notes filed by earlier versions keep the note's key; a filed copy with the
+    same bytes in done/ shows that the note in the inbox is a new one."""
+    _, _, box = world
+    stat = note(box, "fix.md", FIX).stat()
+    assert Inbox(home, runner=EditingRunner(), progress=lambda m: None).run_store("general")
+    inbox = Inbox(home, runner=Runner(), progress=lambda m: None)
+    key = inbox._key(box / "fix.md")
+    inbox.sessions.db.execute("update sessions set external_id=? where external_id like ?",
+                              (key, key + "~%"))  # as an earlier version left it
+    resend_with_old_mtime(box, "fix.md", FIX, stat)
+    plan = Inbox(home, runner=Runner(), progress=lambda m: None).plan_store("general")
+    assert [n["status"] for n in plan["notes"]] == ["to_dream"]
+    second = EditingRunner()
+    assert Inbox(home, runner=second, progress=lambda m: None).run_store("general")
+    assert len(second.analyzer_systems()) == 1
+    new = json.loads(next((box / "done").rglob("fix-2.md.result.json")).read_text())
+    assert new["status"] == "applied"
+
+
+def test_an_identical_resend_left_unfiled_by_a_stopped_run_is_not_dreamed_twice(
+        home, world, monkeypatch):
+    _, _, box = world
+    stat = note(box, "fix.md", FIX).stat()
+    assert Inbox(home, runner=EditingRunner(), progress=lambda m: None).run_store("general")
+    resend_with_old_mtime(box, "fix.md", FIX, stat)
+
+    def crash(*a, **kw):
+        raise OSError("disk full")
+
+    second = EditingRunner()
+    with monkeypatch.context() as m:
+        m.setattr(Inbox, "_file_away", crash)
+        with pytest.raises(OSError):
+            Inbox(home, runner=second, progress=lambda m: None).run_store("general")
+    assert len(second.analyzer_systems()) == 1 and (box / "fix.md").exists()
+    inbox = Inbox(home, runner=Runner(), progress=lambda m: None)
+    sid = inbox._session_id(box / "fix.md")
+    inbox.sessions.db.execute(  # a real dream takes minutes after the first note was filed
+        "update sessions set imported_at='2999-01-01T00:00:00Z' where id=?", (sid,))
+    plan = inbox.plan_store("general")
+    assert [n["status"] for n in plan["notes"]] == ["dreamed, to move"]
+    third = Runner()
+    assert Inbox(home, runner=third, progress=lambda m: None).run_store("general")
+    assert third.calls == []
+    new = json.loads(next((box / "done").rglob("fix-2.md.result.json")).read_text())
+    assert new["status"] == "applied" and new["session"] == sid
