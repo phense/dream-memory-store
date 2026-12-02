@@ -45,7 +45,7 @@ variable change it. The directories are created on first use.
 | `mounts.json` | | Optional. The routes: which stores a session gets, chosen by its working directory. Written by you, read by the hooks, `dms routes`, `dms mount-note`, `dms install --routes` and `dms doctor`. Format: [routes in the CLI reference](13-reference-cli.md#routes). |
 | `instructions/<slug>.md` | | Optional standing rules of a store, passed to every dream of it as `<store_rules>`. See [Standing rules for one store](05-running-dreams.md#standing-rules-for-one-store). |
 | `instructions/<slug>.inbox.md` | | Optional instruction for the plain notes of that store's inbox, added to the built-in one. |
-| `inbox/<slug>/*.md` | | Notes waiting for `dms inbox run`; handled ones move to `done/<YYYY-MM>/` (with `<note>.result.json` for removals and corrections), invalid ones to `rejected/`. `inbox/.actions-disabled` switches removals and corrections off. |
+| `inbox/<slug>/*.md` | | Notes waiting for `dms inbox run`; handled ones move to `done/<YYYY-MM>/` (with `<note>.result.json` for removals and corrections: a removal's `undo_steps` are the commands that restore a file, a correction's `changed` and `out_of_scope` cover that note's own dream), invalid ones to `rejected/`. `inbox/.actions-disabled` switches removals and corrections off. |
 | `records/inbox-actions.jsonl` | | One JSON line per applied or rejected removal or correction note: store, note, action, targets, reason, status and the details of the result. |
 | `nightly-<state>.json` | | `{"last_run": "<ISO time>"}` of the last fully completed `dms nightly`; `<state>` is the `--state` name, by default the store's slug. |
 | `eval/history.jsonl` | | One JSON line per `dms eval` run, see [Eval history](#eval-history). |

@@ -530,7 +530,7 @@ A note's frontmatter decides what happens to it:
 |---|---|
 | No frontmatter, or no `action` (`action: note` also works) | Imports it as a `text` session and dreams it into the store in place, with a built-in inbox instruction plus the store's own `<DMS_HOME>/instructions/<slug>.inbox.md`. |
 | `action: remove`, `targets`, `reason` | Deletes the target memory files without a model. Their lines in `_index.md` files go too; links left in other files are listed as `dangling_links`. |
-| `action: correct`, `targets`, `reason`, and a body saying what to change | Dreams the correction notes on their own, in place, with one analyzer at a time, an instruction that limits the agents to the target files, and no organizer pass. Files the dream changed outside the targets and `_index.md` are listed as `out_of_scope`. |
+| `action: correct`, `targets`, `reason`, and a body saying what to change | Dreams each correction note on its own: one in-place dream per note, with an instruction that limits the agent to the note's target files, and no organizer pass. Files that note's dream changed outside the note's own targets and `_index.md` are listed as `out_of_scope` in the note's result. |
 
 A removal request looks like this; targets may be written as `page`, `page.md`,
 `/group/page.md` or `[[group/page]]`, inline as here or as a `- item` list:
@@ -545,8 +545,38 @@ Optional text for the record.
 ```
 
 Before a removal the store's history is tagged `pre-inbox/<time>-<note>`, and each deletion
-commit carries the reason. To bring a file back:
-`dms git team-wiki -- checkout <tag> -- <file>`, then `dms store sync team-wiki`.
+commit carries the reason. The note's `<note>.result.json` lists the commands that bring a
+file back in `undo_steps` (and joined with `&&` in `undo`). No dream may be running on the
+store while you follow them.
+
+1. Lift the write protection, because git has to replace files in the store directory. Skip
+   this step if the store is not protected (`undo_steps` then leaves it out):
+
+   ```bash
+   dms store protect team-wiki --writable
+   ```
+
+2. Restore the file from the tag; `<file>` is its path inside the store, such as
+   `ops/legacy-vpn.md`:
+
+   ```bash
+   dms git team-wiki -- checkout pre-inbox/<time>-<note> -- <file>
+   ```
+
+3. Record it as a version:
+
+   ```bash
+   dms store sync team-wiki
+   ```
+
+4. If you lifted the protection in step 1, set it again:
+
+   ```bash
+   dms store protect team-wiki
+   ```
+
+`dms memory get team-wiki --path /<file>` prints the file again. Its old line in `_index.md`
+is not restored; add it back by hand or let the next dream's organizer do it.
 
 Handled notes move to `done/<YYYY-MM>/`; a removal or correction leaves
 `<note>.result.json` next to it and a line in `<DMS_HOME>/records/inbox-actions.jsonl`. A

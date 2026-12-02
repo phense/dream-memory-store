@@ -8,11 +8,13 @@ A note is one Markdown file. Optional frontmatter decides what happens to it:
 - ``action: remove`` with ``targets`` (memory files) and a ``reason``: the targets are deleted
   without a model, their lines in ``_index.md`` files go too, and links left pointing at them
   are reported. The store's git history is tagged ``pre-inbox/<time>-<note>`` first and each
-  deletion commit carries the reason, so ``git checkout <tag> -- <file>`` brings a file back.
-- ``action: correct`` with ``targets`` and a ``reason``; the body says what to change: the
-  correction notes are dreamed on their own, in place, with an instruction that limits the
-  agents to the named files, and without the final organizer pass. Afterwards the files the
-  dream changed are compared with the targets; anything else is reported as ``out_of_scope``.
+  deletion commit carries the reason; the result's ``undo_steps`` bring a file back (lifting
+  and restoring the store's write protection when it has one).
+- ``action: correct`` with ``targets`` and a ``reason``; the body says what to change: each
+  correction note is dreamed on its own, one dream per note, in place, with an instruction
+  that limits the agent to the named files, and without the final organizer pass. Afterwards
+  the files that note's dream changed are compared with that note's targets; anything else is
+  reported as ``out_of_scope``.
 
 Handled notes move to ``done/<YYYY-MM>/``; an action note gets ``<note>.result.json`` next to it
 and a line in ``DMS_HOME/records/inbox-actions.jsonl``. A note whose frontmatter is invalid or
@@ -172,6 +174,17 @@ def note_files(box: Path) -> list[Path]:
     return sorted(p for p in box.glob("*.md") if p.is_file() and p.name[0] not in "_.")
 
 
+def undo_steps(slug: str, tag: str | None, protected: bool) -> list[str]:
+    """Commands that bring a removed file back from ``tag`` (``<file>`` stands for its path in
+    the store). A protected store is made writable for the checkout and protected again."""
+    if not tag:
+        return []
+    steps = [f"dms git {slug} -- checkout {tag} -- <file>", f"dms store sync {slug}"]
+    if protected:
+        steps = [f"dms store protect {slug} --writable", *steps, f"dms store protect {slug}"]
+    return steps
+
+
 def link_pattern(path: str) -> str:
     rel = path.lstrip("/").removesuffix(".md")
     names = {re.escape(rel), re.escape(posixpath.basename(rel))}
@@ -281,8 +294,8 @@ class Inbox:
                 (removes if note.action == "remove" else corrects).append(note)
         for note in removes:
             ok = self._remove(store, box, note) and ok
-        if corrects:
-            ok = self._dream(store, box, corrects, CORRECTION, correction=True) and ok
+        for note in corrects:  # one dream per note, so each is checked against its own targets
+            ok = self._dream(store, box, [note], CORRECTION, correction=True) and ok
         if plain:
             ok = self._dream(store, box, plain, self.inbox_text(store), correction=False) and ok
         return ok
@@ -317,13 +330,12 @@ class Inbox:
                 self.progress(f"{store['slug']}: {d['id']} {d['status']} error={d['error']}")
             ok = all(d["status"] == "completed" for d in finished)
             done = self.dreams.analyzed_sessions(store["id"])
-        allowed = {t for n in notes for t in n.targets}
         for sid, note in by_sid.items():
             if sid not in done or not note.path.exists():
                 continue
             record = None
             if correction:
-                record = self._correction_record(store, note, sid, finished, allowed)
+                record = self._correction_record(store, note, sid, finished, set(note.targets))
             self._file_away(box, note, "done", record)
         return ok
 
@@ -374,11 +386,11 @@ class Inbox:
             self.progress(f"{store['slug']}: {note.path.name} FAILED {type(exc).__name__}: {exc};"
                           " left in place for the next run")
             return False
+        steps = undo_steps(store["slug"], restore, self.stores.is_protected(store["id"]))
         record = self._record(store, note, status="applied", restore_point=restore,
                               removed=removed, index_lines_removed=index_lines,
-                              dangling_links=dangling,
-                              undo=(f"dms git {store['slug']} -- checkout {restore} -- <file>,"
-                                    f" then dms store sync {store['slug']}") if restore else
+                              dangling_links=dangling, undo_steps=steps,
+                              undo=" && ".join(steps) if steps else
                               "dms version list / retrieve: the deleted content is kept as a"
                               " version")
         self._log(record)

@@ -295,3 +295,63 @@ def test_no_rules_file_leaves_prompts_as_before(home, world):
                    progress=lambda m: None)
     assert "store_rules" not in runner.analyzer_systems()[0]
     assert "store_rules" not in d["report"]
+
+
+# --- repair: undo steps that work on a protected store, per-note correction scope ----------
+
+def test_removal_undo_steps_work_on_a_protected_store(home, world):
+    stores, store, box = world
+    stores.protect(store["id"], writable=False)
+    note(box, "rm.md", "---\naction: remove\ntargets: [old-fact]\nreason: superseded\n---\n")
+    assert Inbox(home, runner=Runner(), progress=lambda m: None).run_store("general")
+    assert stores.is_protected(store["id"])  # the removal restored the protection
+    result = json.loads(next((box / "done").rglob("rm.md.result.json")).read_text())
+    steps = result["undo_steps"]
+    assert steps[0] == "dms store protect general --writable"
+    assert steps[-1] == "dms store protect general"
+    assert result["undo"] == " && ".join(steps)
+    for step in steps:  # follow the recorded steps literally, with the file filled in
+        argv = step.replace("<file>", "old-fact.md").split()[1:]
+        assert cli_main(["--home", str(home.home), *argv]) == 0, step
+    assert "stale" in stores.retrieve(store["id"], path="/old-fact.md")["content"]
+    assert stores.is_protected(store["id"])
+
+
+def test_removal_undo_steps_skip_protection_on_a_writable_store(home, world):
+    stores, store, box = world
+    note(box, "rm.md", "---\naction: remove\ntargets: [old-fact]\nreason: superseded\n---\n")
+    assert Inbox(home, runner=Runner(), progress=lambda m: None).run_store("general")
+    result = json.loads(next((box / "done").rglob("rm.md.result.json")).read_text())
+    assert not any("protect" in s for s in result["undo_steps"])
+
+
+class EditingRunner(Runner):
+    """A correction analyzer edits every file its note names on an ``EDIT <file>`` line."""
+
+    def __call__(self, *, system_prompt, message, cwd, model, write_dirs, read_dirs, **kw):
+        m = re.search(r"Your assigned transcript file: (\S+)", message)
+        if not m:
+            return super().__call__(system_prompt=system_prompt, message=message, cwd=cwd,
+                                    model=model, write_dirs=write_dirs, read_dirs=read_dirs)
+        self.calls.append({"system": system_prompt, "message": message})
+        mem = Path(write_dirs[0])
+        for name in re.findall(r"^EDIT (\S+)$", Path(m.group(1)).read_text(), re.M):
+            with open(mem / name, "a") as f:
+                f.write("edited\n")
+        return AgentResult(True, '{"summary": "ok"}', models=["claude-sonnet-5-5"])
+
+
+def test_each_correction_note_is_checked_against_its_own_targets(home, world):
+    stores, store, box = world
+    note(box, "a.md", "---\naction: correct\ntargets: [money]\nreason: privacy\n---\n"
+                      "EDIT money.md\nEDIT keep.md\n")
+    note(box, "b.md", "---\naction: correct\ntargets: [keep]\nreason: privacy\n---\n"
+                      "EDIT keep.md\n")
+    runner = EditingRunner()
+    assert Inbox(home, runner=runner, progress=lambda m: None).run_store("general")
+    assert len(runner.analyzer_systems()) == 2 and runner.organizer_systems() == []
+    a = json.loads(next((box / "done").rglob("a.md.result.json")).read_text())
+    b = json.loads(next((box / "done").rglob("b.md.result.json")).read_text())
+    assert a["dream"] != b["dream"]
+    assert a["changed"] == ["/keep.md", "/money.md"] and a["out_of_scope"] == ["/keep.md"]
+    assert b["changed"] == ["/keep.md"] and b["out_of_scope"] == []
