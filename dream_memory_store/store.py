@@ -317,7 +317,9 @@ class Stores:
             self._commit(store, change, actor, subject)
         return self.retrieve(store["id"], memory_id=memory_id)
 
-    def delete_memory(self, ref: str, memory_id: str, actor: str = "api") -> None:
+    def delete_memory(self, ref: str, memory_id: str, actor: str = "api",
+                      reason: str = "") -> None:
+        """Delete a memory; ``reason`` goes into the body of the change and its git commit."""
         store = self.get(ref)
         self._writable(store)
         with self.lock(store["id"]):
@@ -327,12 +329,12 @@ class Stores:
                 self._remove_file(store, mem["path"])
             subject = f"{actor}: delete {mem['path']}"
             with self.tx():
-                change = self._change(store["id"], actor, subject)
+                change = self._change(store["id"], actor, subject, reason)
                 self.db.execute(
                     "update memories set deleted_at=? where id=?", (ids.now(), memory_id)
                 )
                 self._version(store["id"], memory_id, mem["path"], "deleted", None, actor, change)
-            self._commit(store, change, actor, subject)
+            self._commit(store, change, actor, subject, reason)
 
     # --- versions -----------------------------------------------------------------------
 

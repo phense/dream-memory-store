@@ -9,7 +9,7 @@ version: 0.1.0
 depends_on: [C-040]
 assets: [A-002]
 last_reviewed: unreviewed
-summary: Start, follow, review and clean up a dream; resume a failed one; steer it with instructions; size it for many sessions; dream in place and undo it; prune old dream records; run it every night from cron; and measure with dms eval whether the memory answers better.
+summary: Start, follow, review and clean up a dream; resume a failed one; steer it with instructions and standing store rules; feed a store through its inbox, including removal and correction notes; size it for many sessions; dream in place and undo it; prune old dream records; run it every night from cron; and measure with dms eval whether the memory answers better.
 ---
 
 # Running dreams
@@ -255,6 +255,28 @@ instructions work for focus areas and conventions across the store, not for edit
 particular lines. To change one memory, use `dms memory update`; see the
 [CLI reference](13-reference-cli.md).
 
+### Standing rules for one store
+
+Some rules belong to the store, not to a run: a store that every project reads may need to
+leave out private values, whoever starts the dream. Put them in
+`<DMS_HOME>/instructions/<store slug>.md`:
+
+```bash
+mkdir -p "$DMS_HOME/instructions"
+cat > "$DMS_HOME/instructions/team-wiki.md" <<'TXT'
+Never record customer names, e-mail addresses or amounts of money; keep the process.
+TXT
+```
+
+Every dream of that store then passes the text to the analyzers and the organizer as
+`<store_rules>`, ahead of the run's `--instructions`, and the prompt says the rules take
+precedence and that values breaking them are to be removed from existing files. That holds
+for `dms dream create`, `dms dream organize`, `dms nightly` and `dms inbox run`, and for the
+dream of a clone, which follows `metadata.cloned_from` to the source store's file. The
+dream's report names the file and its SHA-256 under `store_rules`. The file lies outside the
+store, so the dreaming agents cannot change it. Without the file the prompts are unchanged.
+A file larger than 16,000 bytes fails the dream instead of being cut.
+
 ## Size a dream for many sessions
 
 These options of `dms dream create` change how the work is split:
@@ -490,6 +512,52 @@ To share the store with other machines, add `&& /full/path/to/.venv/bin/dms stor
 team-wiki` to the same line: the push then runs only after a night whose dreams all
 completed. The other machines pull a read-only copy; see
 [Share a store with other machines](07-history-and-recovery.md#share-a-store-with-other-machines).
+
+## Feed a store through its inbox
+
+Automation and other agents can hand a store notes without a session: they drop one Markdown
+file per item into `<DMS_HOME>/inbox/<store slug>/`, and `dms inbox run` takes them in. Run
+`dms inbox plan` first to see what would happen; it imports, dreams and moves nothing.
+
+```bash
+dms inbox plan team-wiki     # JSON: each note, its action and status
+dms inbox run team-wiki      # or without a store name: every inbox folder
+```
+
+A note's frontmatter decides what happens to it:
+
+| Note | What `dms inbox run` does |
+|---|---|
+| No frontmatter, or no `action` (`action: note` also works) | Imports it as a `text` session and dreams it into the store in place, with a built-in inbox instruction plus the store's own `<DMS_HOME>/instructions/<slug>.inbox.md`. |
+| `action: remove`, `targets`, `reason` | Deletes the target memory files without a model. Their lines in `_index.md` files go too; links left in other files are listed as `dangling_links`. |
+| `action: correct`, `targets`, `reason`, and a body saying what to change | Dreams the correction notes on their own, in place, with one analyzer at a time, an instruction that limits the agents to the target files, and no organizer pass. Files the dream changed outside the targets and `_index.md` are listed as `out_of_scope`. |
+
+A removal request looks like this; targets may be written as `page`, `page.md`,
+`/group/page.md` or `[[group/page]]`, inline as here or as a `- item` list:
+
+```markdown
+---
+action: remove
+targets: [old-deploy-notes, /ops/legacy-vpn.md]
+reason: replaced by the 2026-12 runbook
+---
+Optional text for the record.
+```
+
+Before a removal the store's history is tagged `pre-inbox/<time>-<note>`, and each deletion
+commit carries the reason. To bring a file back:
+`dms git team-wiki -- checkout <tag> -- <file>`, then `dms store sync team-wiki`.
+
+Handled notes move to `done/<YYYY-MM>/`; a removal or correction leaves
+`<note>.result.json` next to it and a line in `<DMS_HOME>/records/inbox-actions.jsonl`. A
+note with invalid frontmatter, a special file (`_index.md`, `_pinned.md`, …) or a target the
+store never had moves to `rejected/` with the reason and changes nothing; the run then exits
+with status 1. A correction or plain note whose dream fails stays in the inbox for the next
+run. Files whose names start with `_` or `.` are not read as notes.
+
+Removals and corrections can be switched off without touching the notes: set
+`DMS_INBOX_ACTIONS_DISABLED=1`, or create the file `<DMS_HOME>/inbox/.actions-disabled`.
+Such notes then stay in the inbox untouched; plain notes still go in.
 
 ## Measure whether the memory improves
 

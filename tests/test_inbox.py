@@ -1,0 +1,297 @@
+"""Store inboxes, removal and correction notes, and standing store rules (fake runner, no tokens)."""
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from dream_memory_store import inbox as inbox_mod
+from dream_memory_store.cli import main as cli_main
+from dream_memory_store.dream import DreamOptions, Dreams
+from dream_memory_store.inbox import Inbox, parse_note
+from dream_memory_store.runner import AgentResult
+from dream_memory_store.sessions import Sessions
+from dream_memory_store.store import Stores
+
+
+class Runner:
+    """Analyzers append the transcript's first line to /notes.md, or edit a correction's targets;
+    the organizer changes nothing. Every call is recorded."""
+
+    def __init__(self, stray_page: bool = False):
+        self.calls = []
+        self.stray_page = stray_page
+
+    def __call__(self, *, system_prompt, message, cwd, model, write_dirs, read_dirs, **kw):
+        self.calls.append({"system": system_prompt, "message": message})
+        mem = Path(write_dirs[0])
+        m = re.search(r"Your assigned transcript file: (\S+)", message)
+        if m:
+            text = Path(m.group(1)).read_text()
+            if "action: correct" in text:
+                target = mem / "money.md"
+                target.write_text(target.read_text().replace("SECRET-AMOUNT", "an amount"))
+                if self.stray_page:
+                    (mem / "stray.md").write_text("not asked for")
+            else:
+                with open(mem / "notes.md", "a") as f:
+                    f.write("noted\n")
+            return AgentResult(True, '{"summary": "ok"}', models=["claude-sonnet-5-5"])
+        return AgentResult(True, '{"index_entries": 1, "changes": []}',
+                           models=["claude-sonnet-5-5"])
+
+    def analyzer_systems(self):
+        return [c["system"] for c in self.calls if "Your assigned transcript" in c["message"]]
+
+    def organizer_systems(self):
+        return [c["system"] for c in self.calls if "Your assigned transcript" not in c["message"]]
+
+
+@pytest.fixture
+def world(home):
+    stores = Stores(home)
+    store = stores.create("general", "general knowledge")
+    stores.create_memory(store["id"], "/_index.md",
+                         "# Memory index\n- [[old-fact]] — a stale page\n"
+                         "[[money]] — budget notes\n[[keep]] — stays\n")
+    stores.create_memory(store["id"], "/old-fact.md", "---\nname: old-fact\n---\nstale\n")
+    stores.create_memory(store["id"], "/money.md", "budget is SECRET-AMOUNT per month\n")
+    stores.create_memory(store["id"], "/keep.md", "see [[old-fact]] for history\n")
+    box = home.home / "inbox" / "general"
+    box.mkdir(parents=True)
+    return stores, store, box
+
+
+def note(box: Path, name: str, text: str) -> Path:
+    path = box / name
+    path.write_text(text)
+    return path
+
+
+def paths_of(stores, store):
+    return sorted(m["path"] for m in stores.list_memories(store["id"]))
+
+
+# --- parsing --------------------------------------------------------------------------------
+
+def test_plain_notes_without_action_stay_ordinary_notes(tmp_path):
+    a = note(tmp_path, "a.md", "# Code repos moved\n\nREPLACE the old path.\n")
+    b = note(tmp_path, "b.md", "---\nname: salvage\ndescription: x\n---\nbody\n")
+    assert parse_note(a).action == "note" and parse_note(a).errors == []
+    assert parse_note(b).action == "note" and parse_note(b).errors == []
+
+
+def test_removal_note_parses_inline_and_block_lists(tmp_path):
+    a = note(tmp_path, "a.md", "---\naction: remove\ntargets: [old-fact, /x/y.md]\n"
+                               "reason: superseded\n---\n")
+    b = note(tmp_path, "b.md", "---\naction: Remove\ntargets:\n  - \"[[old-fact]]\"\n"
+                               "  - x/y\nreason: superseded\n---\nwhy\n")
+    for n in (parse_note(a), parse_note(b)):
+        assert n.action == "remove" and n.errors == []
+        assert n.targets == ["/old-fact.md", "/x/y.md"] and n.reason == "superseded"
+
+
+@pytest.mark.parametrize("front, error", [
+    ("action: remove\ntargets: [a]\n", "reason"),
+    ("action: remove\nreason: r\n", "targets"),
+    ("action: delete\ntargets: [a]\nreason: r\n", "action"),
+    ("action: remove\ntargets: [../../etc/passwd]\nreason: r\n", "outside"),
+    ("action: correct\ntargets: [_index.md]\nreason: r\n", "special"),
+    ("action: correct\ntargets: [sub/_pinned]\nreason: r\n", "special"),
+])
+def test_invalid_action_notes_report_an_error(tmp_path, front, error):
+    n = parse_note(note(tmp_path, "n.md", f"---\n{front}---\nbody\n"))
+    assert n.errors and any(error in e for e in n.errors), n.errors
+
+
+# --- removal --------------------------------------------------------------------------------
+
+def test_removal_deletes_cleans_index_and_records_without_agents(home, world):
+    stores, store, box = world
+    note(box, "rm.md", "---\naction: remove\ntargets: [old-fact]\nreason: superseded by X\n---\n")
+    runner = Runner()
+    ok = Inbox(home, runner=runner, progress=lambda m: None).run_store("general")
+    assert ok
+    assert runner.calls == []  # deterministic: no model involved
+    assert paths_of(stores, store) == ["/_index.md", "/keep.md", "/money.md"]
+    index = stores.retrieve(store["id"], path="/_index.md")["content"]
+    assert "old-fact" not in index and "[[money]]" in index and "[[keep]]" in index
+    assert not (box / "rm.md").exists()
+    done = list((box / "done").rglob("rm.md"))
+    assert len(done) == 1
+    result = json.loads(done[0].with_name("rm.md.result.json").read_text())
+    assert result["status"] == "applied" and result["reason"] == "superseded by X"
+    assert [r["path"] for r in result["removed"] if r["status"] == "removed"] == ["/old-fact.md"]
+    assert result["dangling_links"] == ["/keep.md"]
+    assert result["index_lines_removed"] == 1
+    tag = result["restore_point"]
+    assert tag.startswith("pre-inbox/")
+    repo = stores.repo(store)
+    assert repo.git("tag", "--list", tag).stdout.decode().strip() == tag
+    # the removed text is still in history at the restore point, and the reason is in the log
+    assert "stale" in repo.git("show", f"{tag}:old-fact.md").stdout.decode()
+    assert "superseded by X" in repo.git("log", "-3", "--format=%B").stdout.decode()
+    log = (home.records / "inbox-actions.jsonl").read_text().splitlines()
+    assert json.loads(log[-1])["note"] == "rm.md"
+
+
+def test_removal_of_an_unknown_target_is_rejected_and_changes_nothing(home, world):
+    stores, store, box = world
+    note(box, "typo.md", "---\naction: remove\ntargets: [old-fakt]\nreason: r\n---\n")
+    before = paths_of(stores, store)
+    ok = Inbox(home, runner=Runner(), progress=lambda m: None).run_store("general")
+    assert not ok
+    assert paths_of(stores, store) == before
+    assert (box / "rejected" / "typo.md").exists()
+    result = json.loads((box / "rejected" / "typo.md.result.json").read_text())
+    assert result["status"] == "rejected" and "old-fakt" in " ".join(result["errors"])
+
+
+def test_removal_of_an_already_removed_file_is_not_an_error(home, world):
+    stores, store, box = world
+    mem = stores.retrieve(store["id"], path="/old-fact.md")
+    stores.delete_memory(store["id"], mem["id"])
+    note(box, "again.md", "---\naction: remove\ntargets: [old-fact]\nreason: r\n---\n")
+    assert Inbox(home, runner=Runner(), progress=lambda m: None).run_store("general")
+    result = json.loads(next((box / "done").rglob("again.md.result.json")).read_text())
+    assert result["removed"] == [{"path": "/old-fact.md", "status": "already_absent"}]
+
+
+# --- correction -----------------------------------------------------------------------------
+
+def test_correction_is_dreamed_alone_without_organizer_and_checked(home, world):
+    stores, store, box = world
+    note(box, "fix.md", "---\naction: correct\ntargets: [money]\nreason: privacy\n---\n"
+                        "Drop the monthly amount, keep the budgeting process.\n")
+    runner = Runner()
+    assert Inbox(home, runner=runner, progress=lambda m: None).run_store("general")
+    assert "SECRET-AMOUNT" not in stores.retrieve(store["id"], path="/money.md")["content"]
+    assert len(runner.analyzer_systems()) == 1 and runner.organizer_systems() == []
+    assert "correction request" in runner.analyzer_systems()[0]
+    result = json.loads(next((box / "done").rglob("fix.md.result.json")).read_text())
+    assert result["status"] == "applied" and result["changed"] == ["/money.md"]
+    assert result["out_of_scope"] == []
+
+
+def test_correction_flags_changes_outside_its_targets(home, world):
+    stores, store, box = world
+    note(box, "fix.md", "---\naction: correct\ntargets: [money]\nreason: privacy\n---\nx\n")
+    Inbox(home, runner=Runner(stray_page=True), progress=lambda m: None).run_store("general")
+    result = json.loads(next((box / "done").rglob("fix.md.result.json")).read_text())
+    assert result["out_of_scope"] == ["/stray.md"]
+
+
+# --- plain notes and instructions -----------------------------------------------------------
+
+def test_plain_notes_use_the_store_inbox_instructions(home, world):
+    stores, store, box = world
+    (home.home / "instructions").mkdir()
+    (home.home / "instructions" / "general.inbox.md").write_text("GENERAL-INBOX-RULE")
+    note(box, "n1.md", "# A fact\nsome fact\n")
+    note(box, "_draft.md", "not a note yet")
+    runner = Runner()
+    assert Inbox(home, runner=runner, progress=lambda m: None).run_store("general")
+    systems = runner.analyzer_systems()
+    assert len(systems) == 1
+    assert "GENERAL-INBOX-RULE" in systems[0] and "not agent sessions" in systems[0]
+    assert "YouTube" not in systems[0]  # no Trading text for other stores
+    assert list((box / "done").rglob("n1.md")) and (box / "_draft.md").exists()
+
+
+def test_store_without_inbox_instruction_file_gets_the_generic_text(home, world):
+    _, _, box = world
+    note(box, "n1.md", "fact\n")
+    runner = Runner()
+    Inbox(home, runner=runner, progress=lambda m: None).run_store("general")
+    assert "not agent sessions" in runner.analyzer_systems()[0]
+
+
+def test_dry_run_plans_without_importing_moving_or_dreaming(home, world):
+    stores, store, box = world
+    note(box, "n1.md", "fact\n")
+    note(box, "rm.md", "---\naction: remove\ntargets: [old-fact]\nreason: r\n---\n")
+    note(box, "bad.md", "---\naction: remove\ntargets: [nope]\nreason: r\n---\n")
+    runner = Runner()
+    before = paths_of(stores, store)
+    plan = Inbox(home, runner=runner, progress=lambda m: None).plan_store("general")
+    assert runner.calls == [] and paths_of(stores, store) == before
+    assert Sessions(home).list() == []
+    assert sorted(p.name for p in box.iterdir()) == ["bad.md", "n1.md", "rm.md"]
+    kinds = {n["note"]: (n["action"], n["status"]) for n in plan["notes"]}
+    assert kinds == {"n1.md": ("note", "to_dream"), "rm.md": ("remove", "ready"),
+                     "bad.md": ("remove", "rejected")}
+
+
+def test_kill_switch_leaves_action_notes_untouched(home, world, monkeypatch):
+    stores, store, box = world
+    monkeypatch.setenv("DMS_INBOX_ACTIONS_DISABLED", "1")
+    note(box, "rm.md", "---\naction: remove\ntargets: [old-fact]\nreason: r\n---\n")
+    note(box, "n1.md", "fact\n")
+    assert Inbox(home, runner=Runner(), progress=lambda m: None).run_store("general")
+    assert (box / "rm.md").exists() and "/old-fact.md" in paths_of(stores, store)
+    assert not (box / "n1.md").exists()  # plain notes still go in
+
+
+def test_cli_inbox_plan_prints_json(home, world, capsys):
+    _, _, box = world
+    note(box, "n1.md", "fact\n")
+    assert cli_main(["--home", str(home.home), "inbox", "plan", "general"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["general"]["notes"][0]["note"] == "n1.md"
+
+
+def test_main_runs_every_inbox_folder_and_returns_status(home, world, monkeypatch):
+    _, _, box = world
+    note(box, "typo.md", "---\naction: remove\ntargets: [nope]\nreason: r\n---\n")
+    monkeypatch.setattr(inbox_mod, "run_agent", Runner())
+    assert inbox_mod.main([], paths=home) == 1
+    assert inbox_mod.main([], paths=home) == 0  # the rejected note moved out of the way
+
+
+# --- standing store rules -------------------------------------------------------------------
+
+def test_store_rules_reach_analyzers_and_organizer_of_every_dream(home, world):
+    stores, store, _ = world
+    (home.home / "instructions").mkdir()
+    (home.home / "instructions" / "general.md").write_text("NO-HEALTH-VALUES")
+    f = home.home / "s.md"
+    f.write_text("a session")
+    sid = Sessions(home).import_source("text", [str(f)])["sessions"]
+    runner = Runner()
+    dreams = Dreams(home, runner=runner)
+    d = dreams.create(store["id"], sid, instructions="RUN-PREF",
+                      options=DreamOptions(in_place=True))
+    d = dreams.run(d["id"], progress=lambda m: None)
+    assert d["status"] == "completed"
+    for system in runner.analyzer_systems() + runner.organizer_systems():
+        assert "<store_rules>\nNO-HEALTH-VALUES\n</store_rules>" in system
+        assert system.index("NO-HEALTH-VALUES") < system.index("RUN-PREF")
+    assert d["report"]["store_rules"]["file"].endswith("instructions/general.md")
+
+
+def test_store_rules_follow_a_clone_to_its_source(home, world):
+    stores, store, _ = world
+    (home.home / "instructions").mkdir()
+    (home.home / "instructions" / "general.md").write_text("NO-HEALTH-VALUES")
+    f = home.home / "s.md"
+    f.write_text("a session")
+    sid = Sessions(home).import_source("text", [str(f)])["sessions"]
+    runner = Runner()
+    dreams = Dreams(home, runner=runner)
+    d = dreams.run(dreams.create(store["id"], sid)["id"], progress=lambda m: None)
+    assert d["outputs"][0]["memory_store_id"] != store["id"]
+    assert all("NO-HEALTH-VALUES" in s for s in runner.analyzer_systems())
+
+
+def test_no_rules_file_leaves_prompts_as_before(home, world):
+    stores, store, _ = world
+    f = home.home / "s.md"
+    f.write_text("a session")
+    sid = Sessions(home).import_source("text", [str(f)])["sessions"]
+    runner = Runner()
+    dreams = Dreams(home, runner=runner)
+    d = dreams.run(dreams.create(store["id"], sid, options=DreamOptions(in_place=True))["id"],
+                   progress=lambda m: None)
+    assert "store_rules" not in runner.analyzer_systems()[0]
+    assert "store_rules" not in d["report"]

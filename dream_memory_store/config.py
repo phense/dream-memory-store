@@ -8,6 +8,9 @@ Everything lives under one home directory (``DMS_HOME``, default
 - ``sessions/``     rendered session transcripts (one text file per session)
 - ``records/<dream>/`` each dream's inputs, agent logs, snapshot and report
 - ``git/<slug>.git`` each store's git history (work tree = the mount), outside the mount
+- ``instructions/<slug>.md`` optional standing rules per store, ``<slug>.inbox.md`` its inbox
+  instruction (see ``instructions.py``)
+- ``inbox/<slug>/`` notes waiting for ``dms inbox run`` (see ``inbox.py``)
 """
 
 from __future__ import annotations

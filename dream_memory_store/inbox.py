@@ -1,0 +1,483 @@
+"""Store inboxes: notes that automation or other agents drop into ``DMS_HOME/inbox/<store>/``.
+
+A note is one Markdown file. Optional frontmatter decides what happens to it:
+
+- **plain note** (no frontmatter, or no ``action``, or ``action: note``): imported as a ``text``
+  session and dreamed into the store in place, with a generic inbox instruction plus the
+  store's own ``DMS_HOME/instructions/<slug>.inbox.md``. This is the behaviour notes always had.
+- ``action: remove`` with ``targets`` (memory files) and a ``reason``: the targets are deleted
+  without a model, their lines in ``_index.md`` files go too, and links left pointing at them
+  are reported. The store's git history is tagged ``pre-inbox/<time>-<note>`` first and each
+  deletion commit carries the reason, so ``git checkout <tag> -- <file>`` brings a file back.
+- ``action: correct`` with ``targets`` and a ``reason``; the body says what to change: the
+  correction notes are dreamed on their own, in place, with an instruction that limits the
+  agents to the named files, and without the final organizer pass. Afterwards the files the
+  dream changed are compared with the targets; anything else is reported as ``out_of_scope``.
+
+Handled notes move to ``done/<YYYY-MM>/``; an action note gets ``<note>.result.json`` next to it
+and a line in ``DMS_HOME/records/inbox-actions.jsonl``. A note whose frontmatter is invalid or
+names a file the store never had moves to ``rejected/`` with the reason, and changes nothing.
+Files whose names start with ``_`` or ``.`` are not notes (drafts, switches).
+
+Kill switch: ``DMS_INBOX_ACTIONS_DISABLED=1`` or a file ``DMS_HOME/inbox/.actions-disabled``
+leaves remove/correct notes untouched in the inbox; plain notes still go in.
+
+The store's standing rules (``DMS_HOME/instructions/<slug>.md``) apply to every dream here, as
+to any other dream of the store (see :mod:`dream_memory_store.instructions`).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import posixpath
+import re
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+
+from . import ids
+from .config import Paths
+from .config import paths as get_paths
+from .dream import DreamOptions, Dreams
+from .instructions import inbox_instructions, store_rules
+from .runner import run_agent
+from .store import NotFound, StoreError
+
+ACTIONS = ("note", "remove", "correct")
+NOTE_ALIASES = {"": "note", "note": "note", "add": "note", "merge": "note"}
+
+INBOX_BASE = (
+    "The inputs are notes that automation or other agents dropped into this store's inbox, not"
+    " agent sessions. Each note states its source and date and what it adds or corrects. Merge"
+    " them into the existing memories on the same topic instead of adding near-duplicates; keep"
+    " the source and date with each fact, and mark contradictions with earlier facts. When a note"
+    " corrects existing memories (for example a path that moved or a fact that changed), change"
+    " those memories in place so the stale claim is gone, rather than adding the correction next"
+    " to it. Write in the language of the notes, keeping identifiers and numbers as they are."
+)
+
+CORRECTION = (
+    "The inputs are correction requests, not agent sessions. Each one has frontmatter with"
+    " `action: correct`, its target memory files (paths relative to the memory directory) and a"
+    " reason; its body says what to change. Apply each request only to its target files, their"
+    " lines in _index.md and their frontmatter description: change or remove exactly what the"
+    " request names and keep everything else, including the rest of each fact line. Do not"
+    " create new memory files and do not record the request itself as a fact. If a target file"
+    " is missing or the request is unclear, change nothing and say so in your summary."
+)
+
+FRONT = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.S)
+
+
+def actions_disabled(root: Path) -> bool:
+    flag = os.environ.get("DMS_INBOX_ACTIONS_DISABLED", "").strip().lower()
+    return flag in ("1", "true", "yes", "on") or (root / ".actions-disabled").exists()
+
+
+def _unquote(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
+def frontmatter(text: str) -> tuple[dict, str]:
+    """A small YAML subset: ``key: value``, ``key: [a, b]`` and ``key:`` followed by
+    ``- item`` lines. Anything else in the block is ignored."""
+    m = FRONT.match(text)
+    if not m:
+        return {}, text
+    data: dict = {}
+    key = None
+    for line in m.group(1).splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        item = re.match(r"\s*-\s+(.*)$", line)
+        if item and key is not None:
+            if not isinstance(data.get(key), list):
+                data[key] = []
+            data[key].append(_unquote(item.group(1)))
+            continue
+        kv = re.match(r"([A-Za-z_][\w-]*)\s*:\s*(.*)$", line)
+        if not kv:
+            continue
+        key, value = kv.group(1).lower(), kv.group(2).strip()
+        if value.startswith("[") and value.endswith("]") and not value.startswith("[["):
+            data[key] = [_unquote(v) for v in value[1:-1].split(",") if v.strip()]
+        elif value.startswith("[[") and value.endswith("]]") and "," in value:
+            data[key] = [_unquote(v) for v in value[1:-1].split(",") if v.strip()]
+        else:
+            data[key] = _unquote(value)
+    return data, text[m.end():]
+
+
+def normalize_target(value: str) -> tuple[str | None, str | None]:
+    """``(path, None)`` for a memory file path such as ``/group/page.md``, or ``(None, error)``.
+    Accepts ``page``, ``page.md``, ``/group/page.md`` and ``[[group/page]]``."""
+    raw = _unquote(value).strip().strip("[]").split("|")[0].strip()
+    if not raw:
+        return None, "empty target"
+    if ".." in PurePosixPath(raw).parts or raw.startswith("~"):
+        return None, f"target {value!r} lies outside the store"
+    path = posixpath.normpath("/" + raw.lstrip("/"))
+    if not path.endswith(".md"):
+        path += ".md"
+    if posixpath.basename(path).startswith("_"):
+        return None, f"target {path} is a special file (_index.md, _pinned.md, ...)"
+    return path, None
+
+
+@dataclass
+class Note:
+    path: Path
+    action: str = "note"
+    targets: list[str] = field(default_factory=list)
+    reason: str = ""
+    errors: list[str] = field(default_factory=list)
+
+
+def parse_note(path: Path) -> Note:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    front, _ = frontmatter(text)
+    raw = str(front.get("action", "")).strip().lower()
+    note = Note(path=path, action=NOTE_ALIASES.get(raw, raw))
+    if note.action == "note":
+        return note
+    if note.action not in ACTIONS:
+        note.errors.append(f"unknown action {raw!r}; use remove or correct (or none)")
+        return note
+    targets = front.get("targets", front.get("target", []))
+    if isinstance(targets, str):
+        targets = [targets] if targets.strip() else []
+    for t in targets:
+        p, err = normalize_target(t)
+        if err:
+            note.errors.append(err)
+        elif p not in note.targets:
+            note.targets.append(p)
+    if not targets:
+        note.errors.append("no targets: name the memory files under `targets:`")
+    note.reason = str(front.get("reason", "")).strip()
+    if not note.reason:
+        note.errors.append("no reason: say why under `reason:`")
+    return note
+
+
+def note_files(box: Path) -> list[Path]:
+    if not box.is_dir():
+        return []
+    return sorted(p for p in box.glob("*.md") if p.is_file() and p.name[0] not in "_.")
+
+
+def link_pattern(path: str) -> str:
+    rel = path.lstrip("/").removesuffix(".md")
+    names = {re.escape(rel), re.escape(posixpath.basename(rel))}
+    return r"\[\[\s*(?:" + "|".join(sorted(names)) + r")(?:\.md)?\s*(?:\|[^\]]*)?\]\]"
+
+
+class Inbox:
+    def __init__(self, paths: Paths, runner=None, progress=print, model: str = "sonnet",
+                 parallel: int = 3):
+        self.paths = paths
+        self.root = paths.home / "inbox"
+        self.dreams = Dreams(paths, runner=runner if runner is not None else run_agent)
+        self.stores = self.dreams.stores
+        self.sessions = self.dreams.sessions
+        self.progress = progress
+        self.model = model
+        self.parallel = parallel
+
+    # --- reading --------------------------------------------------------------------------
+
+    def _session_id(self, f: Path) -> str | None:
+        # the text adapter keys a note by its resolved path; an unchanged note (e.g. after a
+        # failed dream) is not listed in an import result, so look it up by that key
+        ext = hashlib.sha256(str(f.resolve()).encode()).hexdigest()[:24]
+        try:
+            return self.sessions.get(ext)["id"]
+        except KeyError:
+            return None
+
+    def _check(self, store: dict, note: Note) -> list[str]:
+        """Errors that stop an action note: the parse errors, then targets the store does not
+        hold (a removal may name a file that is already gone, not one it never had)."""
+        if note.errors or note.action == "note":
+            return list(note.errors)
+        if store.get("archived_at"):
+            return [f"store {store['slug']} is archived"]
+        errors = []
+        for t in note.targets:
+            try:
+                self.stores.retrieve(store["id"], path=t)
+                continue
+            except NotFound:
+                pass
+            known = self.stores.db.execute(
+                "select 1 from memories where store_id=? and path=?", (store["id"], t)).fetchone()
+            if note.action == "correct" or not known:
+                errors.append(f"target {t} is not a memory file of store {store['slug']}")
+        return errors
+
+    def inbox_text(self, store: dict) -> str:
+        own = inbox_instructions(self.paths, store)
+        return INBOX_BASE + ("\n\n" + own.text if own else "")
+
+    def plan_store(self, slug: str) -> dict:
+        """What ``run_store`` would do, without importing, dreaming or moving anything."""
+        store = self.stores.get(slug)
+        box = self.root / store["slug"]
+        done = self.dreams.analyzed_sessions(store["id"])
+        disabled = actions_disabled(self.root)
+        rules, own = store_rules(self.paths, self.stores, store), inbox_instructions(
+            self.paths, store)
+        plan = {"store": store["slug"], "inbox": str(box), "actions_disabled": disabled,
+                "store_rules": rules.record() if rules else None,
+                "inbox_instructions": own.record() if own else "generic", "notes": []}
+        for f in note_files(box):
+            note = parse_note(f)
+            entry: dict = {"note": f.name, "action": note.action}
+            if note.action != "note":
+                entry.update(targets=note.targets, reason=note.reason)
+            errors = self._check(store, note)
+            if errors:
+                entry.update(status="rejected", errors=errors)
+            elif note.action != "note" and disabled:
+                entry["status"] = "skipped (actions disabled)"
+            elif note.action == "remove":
+                entry["status"] = "ready"
+            else:
+                sid = self._session_id(f)
+                entry["status"] = "dreamed, to move" if sid and sid in done else "to_dream"
+            plan["notes"].append(entry)
+        return plan
+
+    # --- running --------------------------------------------------------------------------
+
+    def run_store(self, slug: str) -> bool:
+        store = self.stores.get(slug)
+        box = self.root / store["slug"]
+        files = note_files(box)
+        if not files:
+            self.progress(f"{store['slug']}: inbox empty")
+            return True
+        ok = True
+        removes, corrects, plain = [], [], []
+        disabled = actions_disabled(self.root)
+        for f in files:
+            note = parse_note(f)
+            if note.action == "note":
+                plain.append(note)
+                continue
+            errors = self._check(store, note)
+            if errors:
+                self._reject(store, box, note, errors)
+                ok = False
+            elif disabled:
+                self.progress(f"{store['slug']}: {f.name} left in place (inbox actions disabled)")
+            else:
+                (removes if note.action == "remove" else corrects).append(note)
+        for note in removes:
+            ok = self._remove(store, box, note) and ok
+        if corrects:
+            ok = self._dream(store, box, corrects, CORRECTION, correction=True) and ok
+        if plain:
+            ok = self._dream(store, box, plain, self.inbox_text(store), correction=False) and ok
+        return ok
+
+    def _dream(self, store: dict, box: Path, notes: list[Note], instructions: str,
+               correction: bool) -> bool:
+        kind = "correction notes" if correction else "notes"
+        by_sid: dict[str, Note] = {}
+        for note in notes:
+            result = self.sessions.import_source("text", refs=[str(note.path)])
+            for err in result.get("errors", []):
+                self.progress(f"{store['slug']}: import error {err}")
+            sid = self._session_id(note.path)
+            if sid:
+                by_sid[sid] = note
+            else:
+                self.progress(f"{store['slug']}: {note.path.name} not imported")
+        done = self.dreams.analyzed_sessions(store["id"])
+        todo = [sid for sid in by_sid if sid not in done]
+        self.progress(f"{store['slug']}: {len(notes)} {kind}, {len(todo)} to dream")
+        ok, finished = True, []
+        if todo:
+            opts = DreamOptions(analyzer_model=self.model, organizer_model=self.model,
+                                in_place=True, group_size=20,
+                                parallel=1 if correction else self.parallel,
+                                final_organize=not correction)
+            chain = self.dreams.create_chain(store["id"], todo, model=self.model,
+                                             instructions=instructions, options=opts)
+            finished = self.dreams.run_chain([d["id"] for d in chain], progress=self.progress,
+                                             cancel_rest=True)
+            for d in finished:
+                self.progress(f"{store['slug']}: {d['id']} {d['status']} error={d['error']}")
+            ok = all(d["status"] == "completed" for d in finished)
+            done = self.dreams.analyzed_sessions(store["id"])
+        allowed = {t for n in notes for t in n.targets}
+        for sid, note in by_sid.items():
+            if sid not in done or not note.path.exists():
+                continue
+            record = None
+            if correction:
+                record = self._correction_record(store, note, sid, finished, allowed)
+            self._file_away(box, note, "done", record)
+        return ok
+
+    def _correction_record(self, store: dict, note: Note, sid: str, finished: list[dict],
+                           allowed: set[str]) -> dict:
+        dream = next((d for d in finished for i in d["inputs"]
+                      if i["type"] == "sessions" and sid in i["session_ids"]), None)
+        record = self._record(store, note, status="applied", dream=dream and dream["id"],
+                              changed=None, out_of_scope=None)
+        start = ((dream or {}).get("report") or {}).get("restore_point") or {}
+        if dream and start.get("type") == "git_tag":
+            end = f"dream/{dream['id']}" if dream["status"] == "completed" else "HEAD"
+            proc = self.stores.repo(store).git("diff", "--name-only", start["tag"], end,
+                                               check=False)
+            changed = sorted("/" + p for p in proc.stdout.decode().split("\n") if p.strip())
+            out = [p for p in changed
+                   if p not in allowed and posixpath.basename(p) != "_index.md"]
+            record.update(changed=changed, out_of_scope=out, restore_point=start["tag"])
+            if out:
+                self.progress(f"{store['slug']}: {note.path.name}: the correction dream also"
+                              f" changed {', '.join(out)} (check with dms git {store['slug']}"
+                              f" -- diff {start['tag']})")
+        self._log(record)
+        return record
+
+    def _remove(self, store: dict, box: Path, note: Note) -> bool:
+        actor = f"inbox:{note.path.name}"
+        reason = f"{note.reason}\n\nRequested by inbox note {note.path.name}."
+        try:
+            self.stores.sync(store["id"], actor="external")
+            stem = re.sub(r"[^A-Za-z0-9._-]+", "-", note.path.stem).strip("-.") or "note"
+            tag = f"pre-inbox/{time.strftime('%Y%m%dT%H%M%S')}-{stem}"
+            restore = tag if self.stores.tag(store["id"], tag) else None
+            removed = []
+            for t in note.targets:
+                try:
+                    mem = self.stores.retrieve(store["id"], path=t)
+                except NotFound:
+                    removed.append({"path": t, "status": "already_absent"})
+                    continue
+                self.stores.delete_memory(store["id"], mem["id"], actor=actor, reason=reason)
+                removed.append({"path": t, "status": "removed", "memory_id": mem["id"],
+                                "sha256": mem["content_sha256"], "bytes": mem["size"]})
+            gone = [r["path"] for r in removed]
+            index_lines = self._drop_index_lines(store, gone, actor)
+            dangling = self._dangling(store, gone)
+        except (StoreError, OSError) as exc:
+            self.progress(f"{store['slug']}: {note.path.name} FAILED {type(exc).__name__}: {exc};"
+                          " left in place for the next run")
+            return False
+        record = self._record(store, note, status="applied", restore_point=restore,
+                              removed=removed, index_lines_removed=index_lines,
+                              dangling_links=dangling,
+                              undo=(f"dms git {store['slug']} -- checkout {restore} -- <file>,"
+                                    f" then dms store sync {store['slug']}") if restore else
+                              "dms version list / retrieve: the deleted content is kept as a"
+                              " version")
+        self._log(record)
+        self._file_away(box, note, "done", record)
+        done = [r["path"] for r in removed if r["status"] == "removed"]
+        self.progress(f"{store['slug']}: {note.path.name}: removed {', '.join(done) or 'nothing'}"
+                      f" ({note.reason}); restore point {restore}"
+                      + (f"; links left in {', '.join(dangling)}" if dangling else ""))
+        return True
+
+    def _live(self, store: dict) -> list[dict]:
+        return self.stores.list_memories(store["id"], "/", depth=0)
+
+    def _drop_index_lines(self, store: dict, gone: list[str], actor: str) -> int:
+        if not gone:
+            return 0
+        line_link = re.compile(r"\s*(?:[-*+]\s*)?(?:" + "|".join(link_pattern(p) for p in gone)
+                               + ")")
+        count = 0
+        for mem in self._live(store):
+            if posixpath.basename(mem["path"]) != "_index.md":
+                continue
+            content = self.stores.retrieve(store["id"], memory_id=mem["id"])["content"]
+            lines = content.splitlines(keepends=True)
+            kept = [line for line in lines if not line_link.match(line)]
+            if len(kept) != len(lines):
+                count += len(lines) - len(kept)
+                self.stores.update_memory(store["id"], mem["id"], content="".join(kept),
+                                          actor=actor)
+        return count
+
+    def _dangling(self, store: dict, gone: list[str]) -> list[str]:
+        if not gone:
+            return []
+        link = re.compile("|".join(link_pattern(p) for p in gone))
+        mount = self.stores.mount(store)
+        out = []
+        for mem in self._live(store):
+            file = mount / mem["path"].lstrip("/")
+            try:
+                if link.search(file.read_text(encoding="utf-8", errors="replace")):
+                    out.append(mem["path"])
+            except OSError:
+                continue
+        return sorted(out)
+
+    # --- bookkeeping ----------------------------------------------------------------------
+
+    def _record(self, store: dict, note: Note, **fields) -> dict:
+        return {"at": ids.now(), "store": store["slug"], "note": note.path.name,
+                "action": note.action, "targets": note.targets, "reason": note.reason, **fields}
+
+    def _reject(self, store: dict, box: Path, note: Note, errors: list[str]) -> None:
+        record = self._record(store, note, status="rejected", errors=errors)
+        self._log(record)
+        self._file_away(box, note, "rejected", record)
+        self.progress(f"{store['slug']}: {note.path.name} REJECTED: {'; '.join(errors)}"
+                      f" (moved to {box.name}/rejected/)")
+
+    def _file_away(self, box: Path, note: Note, folder: str, record: dict | None) -> None:
+        target = box / folder / time.strftime("%Y-%m") if folder == "done" else box / folder
+        target.mkdir(parents=True, exist_ok=True)
+        moved = target / note.path.name
+        note.path.rename(moved)
+        if record is not None:
+            (target / f"{note.path.name}.result.json").write_text(
+                json.dumps(record, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    def _log(self, record: dict) -> None:
+        with open(self.paths.records / "inbox-actions.jsonl", "a", encoding="utf-8") as log:
+            log.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def main(argv: list[str], paths: Paths | None = None) -> int:
+    """``[--dry-run] [store ...]``: run (or plan) every store that has an inbox folder, or the
+    named ones. Exit status 1 when a dream did not complete or a note was rejected."""
+    dry_run = "--dry-run" in argv
+    names = [a for a in argv if a != "--dry-run"]
+    p = paths or get_paths()
+    root = p.home / "inbox"
+    if not names and root.is_dir():
+        names = sorted(d.name for d in root.iterdir() if d.is_dir() and d.name[0] not in "_.")
+    inbox = Inbox(p)
+    ok, plans = True, {}
+    for name in names:
+        if not (root / name).is_dir():
+            continue
+        try:
+            if dry_run:
+                plans[name] = inbox.plan_store(name)
+            else:
+                ok = inbox.run_store(name) and ok
+        except (StoreError, ValueError) as exc:
+            print(f"{name}: {type(exc).__name__}: {exc}")
+            ok = False
+    if dry_run:
+        print(json.dumps(plans, indent=1, ensure_ascii=False))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

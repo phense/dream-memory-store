@@ -21,6 +21,9 @@ Differences, all local:
   default).
 - The copied inputs are deleted when the dream ends, unless ``keep_inputs`` is set;
   ``prune_records`` removes old snapshots and inputs.
+- Standing store rules: a file ``DMS_HOME/instructions/<slug>.md`` reaches the analyzers and
+  the organizer of every dream of that store as ``<store_rules>``, ahead of the run's own
+  instructions (see :mod:`dream_memory_store.instructions`).
 - More than 100 sessions become a chain of dreams (``create_chain``/``run_chain``): the first
   batch is an ordinary dream, every later one dreams in place into the store it writes.
 - Fixed files: the files the mounts preload into every session (``store:access:/_pinned.md``
@@ -55,6 +58,7 @@ from . import audit, ids
 from .config import Paths
 from .db import connect, row
 from .gitrepo import git_available
+from .instructions import rules_block, store_rules
 from .runner import AgentResult, extract_json_object, run_agent
 from .sessions import Sessions
 from .store import StoreError, Stores
@@ -569,13 +573,18 @@ class Dreams:
                 target.chmod(0o400)
                 input_paths.append(target.resolve())
             inputs_dir.chmod(0o500)
+            rules = store_rules(self.paths, self.stores, source)
+            if rules is not None:
+                report["store_rules"] = rules.record()
             analyzer_system = fill(prompt("analyzer_system"), mem_dir=str(mem_dir),
-                                   run_preferences=analyzer_preferences(dream["instructions"]))
+                                   run_preferences=rules_block(rules)
+                                   + analyzer_preferences(dream["instructions"]))
             analyzer_system = analyzer_system.replace("/mnt/session/uploads/",
                                                       f"{inputs_dir.resolve()}/")
             deny = [mem_dir / p.lstrip("/") for p in sorted(fixed)]
             organizer_system = fill(prompt("organizer_system"), mem_dir=str(mem_dir),
-                                    run_preferences=organizer_preferences(dream["instructions"]))
+                                    run_preferences=rules_block(rules)
+                                    + organizer_preferences(dream["instructions"]))
             pending_pages: set[str] = set()
             groups = [input_paths[i:i + opts.group_size]
                       for i in range(0, len(input_paths), opts.group_size)]

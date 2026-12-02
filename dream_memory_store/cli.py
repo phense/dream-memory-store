@@ -17,6 +17,7 @@ from .audit import audit_store, conflicts
 from .dream import DreamOptions, Dreams, preloaded_paths
 from .evaluate import EvalOptions, Evaluator, evaluate_file, parse_store_map
 from . import routes as routing
+from .inbox import Inbox
 from .install import install, settings_path
 from .mount import (Mount, claude_permissions, commit, mount_note, payload_cwd, read_payload,
                     session_start, session_start_output)
@@ -284,6 +285,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", help="results file (default: DMS_HOME/eval/results-<time>.json)")
     s.add_argument("--store", help="history: only runs that included this store")
 
+    ib = sub.add_parser("inbox", help="notes dropped into DMS_HOME/inbox/<store>/: plain"
+                                      " notes, removal and correction requests"
+                        ).add_subparsers(dest="action", required=True)
+    s = ib.add_parser("plan", help="show what `inbox run` would do; imports, dreams and moves"
+                                   " nothing")
+    s.add_argument("stores", nargs="*", help="default: every store with an inbox folder")
+    s = ib.add_parser("run", help="apply removals, dream corrections and notes, in place")
+    s.add_argument("stores", nargs="*", help="default: every store with an inbox folder")
+    s.add_argument("--model", default=os.environ.get("DMS_MODEL", "sonnet"))
+    s.add_argument("--parallel", type=int, default=int(os.environ.get("DMS_PARALLEL", "3")))
+
     s = sub.add_parser("nightly", help="import new sessions and dream over them in place")
     s.add_argument("--store", required=True)
     s.add_argument("--source", default="claude-code,codex,agy",
@@ -545,6 +557,23 @@ def cmd_search(args, stores: Stores):
     return out([{"path": p, "score": s} for s, p in sorted(scored, reverse=True)[:args.limit]])
 
 
+def cmd_inbox(args, paths) -> int:
+    root = paths.home / "inbox"
+    names = args.stores or (sorted(d.name for d in root.iterdir()
+                                   if d.is_dir() and d.name[0] not in "_.")
+                            if root.is_dir() else [])
+    if args.action == "plan":
+        box = Inbox(paths, progress=lambda m: print(m, file=sys.stderr))
+        out({name: box.plan_store(name) for name in names})
+        return 0
+    box = Inbox(paths, progress=lambda m: print(m, file=sys.stderr), model=args.model,
+                parallel=args.parallel)
+    ok = True
+    for name in names:
+        ok = box.run_store(name) and ok
+    return 0 if ok else 1
+
+
 def cmd_nightly(args, home: Path, stores: Stores, sessions: Sessions, dreams: Dreams):
     store = stores.get(args.store)
     key = args.state or store["slug"]
@@ -784,6 +813,8 @@ def main(argv=None) -> int:
             return 1 if any(c.status == "fail" for c in checks) else 0
         elif args.cmd == "eval":
             cmd_eval(args, paths, stores)
+        elif args.cmd == "inbox":
+            return cmd_inbox(args, paths)
         elif args.cmd == "nightly":
             return cmd_nightly(args, paths.home, stores, sessions, Dreams(paths))
     except (StoreError, KeyError, ValueError) as exc:

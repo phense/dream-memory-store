@@ -20,3 +20,4 @@ date: 2026-11-30
 - [x] T11 Full migration of all domains (one domain of product documentation left partial on purpose)
 - [x] T12 Comparison agentic-rag vs Dream-Memory-Store (16 questions x 2 runs)
 - [ ] T13 Keep large _index.md files cheap to read (hierarchical index or grep-first mount note)
+- [x] T14 Store inboxes with removal and correction notes (`dms inbox`), standing store rules in `DMS_HOME/instructions/<slug>.md`

@@ -448,6 +448,20 @@ dream over all of them at once. `text_files` is saved only when every dream of t
 completed: after a failed night the same files are taken again, even though their sessions
 exist already. Files that cannot be read are left out of `text_files` and retried.
 
+## inbox
+
+Takes in the notes in `<DMS_HOME>/inbox/<store>/`; see
+[Feed a store through its inbox](05-running-dreams.md#feed-a-store-through-its-inbox).
+
+| Command | Options | Meaning |
+|---|---|---|
+| `dms inbox plan [STORE ...]` | | Prints `{<store>: {"store", "inbox", "actions_disabled", "store_rules", "inbox_instructions", "notes": [{"note", "action", "status", "targets", "reason", "errors"}]}}`. Status is `to_dream`, `ready` (a removal), `rejected`, `dreamed, to move` or `skipped (actions disabled)`. Imports, dreams and moves nothing. Exit code 0. |
+| `dms inbox run [STORE ...]` | `--model` (`$DMS_MODEL`, else `sonnet`), `--parallel` (`$DMS_PARALLEL`, else `3`) | Per store: applies `action: remove` notes, then dreams `action: correct` notes (one analyzer at a time, no organizer), then plain notes (group size 20, with organizer), all in place. Progress goes to standard error. Exit code 1 when a dream did not complete or a note was rejected. |
+
+Without a store name both commands take every folder in `<DMS_HOME>/inbox/` whose name does
+not start with `_` or `.`. The same logic runs as `python -m dream_memory_store.inbox
+[--dry-run] [STORE ...]`.
+
 ## Errors and exit codes
 
 | Exit code | When |

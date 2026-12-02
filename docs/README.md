@@ -30,7 +30,7 @@ up.
 | [02 The mental model: stores, sessions, dreams](02-mental-model.md) | The memory store, sessions and the dream, and how they connect, with the terms used everywhere else. |
 | [03 Quick start: your first dream](03-quick-start.md) | Install, create a store, import sessions, run a dream and mount the result. |
 | [04 Importing sessions from your agents](04-importing-sessions.md) | Bring in sessions from each supported source and choose which ones a dream reads. |
-| [05 Running dreams](05-running-dreams.md) | Start, watch, cancel and review dreams; in-place and nightly runs; organizer passes; measuring answers with `dms eval`. |
+| [05 Running dreams](05-running-dreams.md) | Start, watch, cancel and review dreams; in-place and nightly runs; organizer passes; standing store rules; store inboxes with removal and correction notes; measuring answers with `dms eval`. |
 | [06 Giving your agents the memory](06-mounting-memory.md) | Mount notes, Claude Code hooks and permissions, and the same for Codex and Antigravity. |
 | [07 History, rollback and redaction](07-history-and-recovery.md) | Versions, the git history of a store, rolling back a memory and redacting text. |
 | [08 Privacy, cost and agent isolation](08-privacy-cost-and-isolation.md) | What leaves your machine, what a dream costs, and what the dreaming agents may touch. |
