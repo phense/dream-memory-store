@@ -17,8 +17,12 @@ A note is one Markdown file. Optional frontmatter decides what happens to it:
   reported as ``out_of_scope``.
 
 Handled notes move to ``done/<YYYY-MM>/``; an action note gets ``<note>.result.json`` next to it
-and a line in ``DMS_HOME/records/inbox-actions.jsonl``. A note whose frontmatter is invalid or
-names a file the store never had moves to ``rejected/`` with the reason, and changes nothing.
+and a line in ``DMS_HOME/records/inbox-actions.jsonl``. A note name may be used again: a note
+whose text differs from the one already dreamed under that name is a new note and gets its own
+dream, and a name already taken in ``done/`` or ``rejected/`` is filed as ``<name>-2.md``,
+``<name>-3.md``, ... (the record's ``filed_as``), so nothing filed earlier is overwritten. A
+note whose frontmatter is invalid or names a file the store never had moves to ``rejected/``
+with the reason, and changes nothing.
 Files whose names start with ``_`` or ``.`` are not notes (drafts, switches).
 
 Kill switch: ``DMS_INBOX_ACTIONS_DISABLED=1`` or a file ``DMS_HOME/inbox/.actions-disabled``
@@ -40,13 +44,14 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from . import ids
+from . import adapters, ids
 from .config import Paths
 from .config import paths as get_paths
 from .dream import DreamOptions, Dreams
 from .instructions import inbox_instructions, store_rules
 from .runner import run_agent
 from .store import NotFound, StoreError
+from .transcript import render
 
 ACTIONS = ("note", "remove", "correct")
 NOTE_ALIASES = {"": "note", "note": "note", "add": "note", "merge": "note"}
@@ -205,14 +210,50 @@ class Inbox:
 
     # --- reading --------------------------------------------------------------------------
 
+    @staticmethod
+    def _key(f: Path) -> str:
+        # the text adapter keys a note by its resolved path, not by its text
+        return hashlib.sha256(str(f.resolve()).encode()).hexdigest()[:24]
+
     def _session_id(self, f: Path) -> str | None:
-        # the text adapter keys a note by its resolved path; an unchanged note (e.g. after a
-        # failed dream) is not listed in an import result, so look it up by that key
-        ext = hashlib.sha256(str(f.resolve()).encode()).hexdigest()[:24]
+        # an unchanged note (e.g. after a failed dream) is not listed in an import result, so
+        # look it up by its key
         try:
-            return self.sessions.get(ext)["id"]
+            return self.sessions.get(self._key(f))["id"]
         except KeyError:
             return None
+
+    def _holds_current_text(self, f: Path, session: dict) -> bool:
+        """Whether ``session`` was imported from the note's text as it is now."""
+        try:
+            loaded = adapters.get("text").load(str(f))
+        except OSError:
+            return False
+        if not loaded:
+            return False
+        text = render(loaded[0], session["id"])
+        return hashlib.sha256(text.encode()).hexdigest() == session["digest"]
+
+    def _dreamed(self, f: Path, done: set[str]) -> str | None:
+        """The session id when the note, with its current text, was already dreamed into the
+        store (a run that stopped before filing it away); otherwise None."""
+        sid = self._session_id(f)
+        if sid and sid in done and self._holds_current_text(f, self.sessions.get(sid)):
+            return sid
+        return None
+
+    def _release_reused_name(self, f: Path, done: set[str]) -> None:
+        """A note that reuses the name of a note already dreamed into the store, with other
+        text, is a new note. Re-key the old session so the import creates a new one instead of
+        updating a session that every dream check counts as done."""
+        sid = self._session_id(f)
+        if not sid or sid not in done or self._dreamed(f, done):
+            return
+        key = self._key(f)
+        self.sessions.db.execute("update sessions set external_id=? where id=? and"
+                                 " external_id=?", (f"{key}~{sid}", sid, key))
+        self.progress(f"{f.parent.name}: {f.name} reuses the name of a note dreamed before"
+                      f" ({sid}); dreaming it as a new note")
 
     def _check(self, store: dict, note: Note) -> list[str]:
         """Errors that stop an action note: the parse errors, then targets the store does not
@@ -262,8 +303,7 @@ class Inbox:
             elif note.action == "remove":
                 entry["status"] = "ready"
             else:
-                sid = self._session_id(f)
-                entry["status"] = "dreamed, to move" if sid and sid in done else "to_dream"
+                entry["status"] = "dreamed, to move" if self._dreamed(f, done) else "to_dream"
             plan["notes"].append(entry)
         return plan
 
@@ -304,7 +344,9 @@ class Inbox:
                correction: bool) -> bool:
         kind = "correction notes" if correction else "notes"
         by_sid: dict[str, Note] = {}
+        done = self.dreams.analyzed_sessions(store["id"])
         for note in notes:
+            self._release_reused_name(note.path, done)
             result = self.sessions.import_source("text", refs=[str(note.path)])
             for err in result.get("errors", []):
                 self.progress(f"{store['slug']}: import error {err}")
@@ -336,15 +378,39 @@ class Inbox:
             record = None
             if correction:
                 record = self._correction_record(store, note, sid, finished, set(note.targets))
+                if record["dream"] is None:  # cannot happen for an analyzed session; be safe
+                    self.progress(f"{store['slug']}: {note.path.name}: no dream found for"
+                                  f" {sid}; left in place")
+                    ok = False
+                    continue
             self._file_away(box, note, "done", record)
         return ok
 
+    def _dream_of(self, store: dict, sid: str, finished: list[dict]) -> dict | None:
+        """The dream of this run, or else the latest earlier dream, that took session ``sid``
+        into ``store``."""
+        def took(d: dict) -> bool:
+            return (any(o.get("memory_store_id") == store["id"] for o in d["outputs"] or [])
+                    and any(i["type"] == "sessions" and sid in i["session_ids"]
+                            for i in d["inputs"]))
+        for d in finished:
+            if took(d):
+                return d
+        with self.dreams._lock:
+            rows = self.dreams.db.execute(
+                "select id from dreams where status in ('completed','failed','canceled')"
+                " order by created_at desc").fetchall()
+        for (dream_id,) in rows:
+            d = self.dreams.get(dream_id)
+            if took(d):
+                return d
+        return None
+
     def _correction_record(self, store: dict, note: Note, sid: str, finished: list[dict],
                            allowed: set[str]) -> dict:
-        dream = next((d for d in finished for i in d["inputs"]
-                      if i["type"] == "sessions" and sid in i["session_ids"]), None)
-        record = self._record(store, note, status="applied", dream=dream and dream["id"],
-                              changed=None, out_of_scope=None)
+        dream = self._dream_of(store, sid, finished)
+        record = self._record(store, note, status="applied" if dream else "not_dreamed",
+                              dream=dream and dream["id"], changed=None, out_of_scope=None)
         start = ((dream or {}).get("report") or {}).get("restore_point") or {}
         if dream and start.get("type") == "git_tag":
             end = f"dream/{dream['id']}" if dream["status"] == "completed" else "HEAD"
@@ -358,7 +424,6 @@ class Inbox:
                 self.progress(f"{store['slug']}: {note.path.name}: the correction dream also"
                               f" changed {', '.join(out)} (check with dms git {store['slug']}"
                               f" -- diff {start['tag']})")
-        self._log(record)
         return record
 
     def _remove(self, store: dict, box: Path, note: Note) -> bool:
@@ -393,7 +458,6 @@ class Inbox:
                               undo=" && ".join(steps) if steps else
                               "dms version list / retrieve: the deleted content is kept as a"
                               " version")
-        self._log(record)
         self._file_away(box, note, "done", record)
         done = [r["path"] for r in removed if r["status"] == "removed"]
         self.progress(f"{store['slug']}: {note.path.name}: removed {', '.join(done) or 'nothing'}"
@@ -445,19 +509,31 @@ class Inbox:
 
     def _reject(self, store: dict, box: Path, note: Note, errors: list[str]) -> None:
         record = self._record(store, note, status="rejected", errors=errors)
-        self._log(record)
         self._file_away(box, note, "rejected", record)
         self.progress(f"{store['slug']}: {note.path.name} REJECTED: {'; '.join(errors)}"
                       f" (moved to {box.name}/rejected/)")
 
+    @staticmethod
+    def _free_name(target: Path, name: str) -> Path:
+        """``target/name``, or ``<stem>-2.md``, ``<stem>-3.md``, ... when that name (or its
+        result file) is taken, so an earlier note and its record are never overwritten."""
+        stem, suffix = Path(name).stem, Path(name).suffix
+        n, moved = 1, target / name
+        while moved.exists() or moved.with_name(moved.name + ".result.json").exists():
+            n += 1
+            moved = target / f"{stem}-{n}{suffix}"
+        return moved
+
     def _file_away(self, box: Path, note: Note, folder: str, record: dict | None) -> None:
         target = box / folder / time.strftime("%Y-%m") if folder == "done" else box / folder
         target.mkdir(parents=True, exist_ok=True)
-        moved = target / note.path.name
+        moved = self._free_name(target, note.path.name)
         note.path.rename(moved)
         if record is not None:
-            (target / f"{note.path.name}.result.json").write_text(
+            record["filed_as"] = moved.relative_to(box).as_posix()
+            moved.with_name(moved.name + ".result.json").write_text(
                 json.dumps(record, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+            self._log(record)
 
     def _log(self, record: dict) -> None:
         with open(self.paths.records / "inbox-actions.jsonl", "a", encoding="utf-8") as log:

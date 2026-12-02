@@ -98,9 +98,12 @@ Automation can also hand a store notes without a session: one Markdown file per 
 `DMS_HOME/inbox/<store>/`, taken in by `dms inbox run`. A note with frontmatter
 `action: remove` or `action: correct` deletes or corrects named memory files instead, with a
 git tag to undo it; the note's result lists the undo commands, including lifting and
-restoring the store's write protection. Standing rules per store, such as "never record private values", go in
-`DMS_HOME/instructions/<store>.md` and reach every dream of that store; see
-[Running dreams](docs/05-running-dreams.md#feed-a-store-through-its-inbox).
+restoring the store's write protection. See
+[Feed a store through its inbox](docs/05-running-dreams.md#feed-a-store-through-its-inbox).
+[Standing rules](docs/05-running-dreams.md#standing-rules-for-one-store) per store, such as
+"never record private values", go in `DMS_HOME/instructions/<store>.md` and reach every
+dream of that store.
+
 [Quick start: your first dream](docs/03-quick-start.md) walks through each step and shows
 the output.
 

@@ -355,3 +355,68 @@ def test_each_correction_note_is_checked_against_its_own_targets(home, world):
     assert a["dream"] != b["dream"]
     assert a["changed"] == ["/keep.md", "/money.md"] and a["out_of_scope"] == ["/keep.md"]
     assert b["changed"] == ["/keep.md"] and b["out_of_scope"] == []
+
+
+# --- reused note names ----------------------------------------------------------------------
+
+def done_files(box: Path) -> list[str]:
+    return sorted(p.name for p in (box / "done").rglob("*") if p.is_file())
+
+
+def test_a_correction_note_reusing_a_done_name_is_dreamed_and_filed_apart(home, world):
+    stores, store, box = world
+    note(box, "fix.md", "---\naction: correct\ntargets: [money]\nreason: privacy\n---\n"
+                        "EDIT money.md\n")
+    first = EditingRunner()
+    assert Inbox(home, runner=first, progress=lambda m: None).run_store("general")
+    note(box, "fix.md", "---\naction: correct\ntargets: [keep]\nreason: privacy\n---\n"
+                        "EDIT keep.md\n")
+    second = EditingRunner()
+    assert Inbox(home, runner=second, progress=lambda m: None).run_store("general")
+    assert len(second.analyzer_systems()) == 1  # the new note was dreamed
+    assert not list(box.glob("*.md"))
+    assert done_files(box) == ["fix-2.md", "fix-2.md.result.json", "fix.md",
+                               "fix.md.result.json"]
+    old = json.loads(next((box / "done").rglob("fix.md.result.json")).read_text())
+    new = json.loads(next((box / "done").rglob("fix-2.md.result.json")).read_text())
+    assert old["targets"] == ["/money.md"] and old["changed"] == ["/money.md"]
+    assert new["targets"] == ["/keep.md"] and new["status"] == "applied"
+    assert new["dream"] and new["dream"] != old["dream"]
+    assert new["changed"] == ["/keep.md"] and new["out_of_scope"] == []
+    assert new["note"] == "fix.md" and new["filed_as"].endswith("/fix-2.md")
+    assert "edited" in stores.retrieve(store["id"], path="/keep.md")["content"]
+
+
+def test_a_plain_note_reusing_a_done_name_is_dreamed_again(home, world):
+    _, _, box = world
+    note(box, "n1.md", "first fact\n")
+    Inbox(home, runner=Runner(), progress=lambda m: None).run_store("general")
+    note(box, "n1.md", "second fact\n")
+    plan = Inbox(home, runner=Runner(), progress=lambda m: None).plan_store("general")
+    assert [n["status"] for n in plan["notes"]] == ["to_dream"]
+    runner = Runner()
+    assert Inbox(home, runner=runner, progress=lambda m: None).run_store("general")
+    assert len(runner.analyzer_systems()) == 1
+    assert done_files(box) == ["n1-2.md", "n1.md"]
+
+
+def test_a_dreamed_but_unfiled_note_is_filed_without_a_second_dream(home, world, monkeypatch):
+    _, _, box = world
+    note(box, "fix.md", "---\naction: correct\ntargets: [money]\nreason: privacy\n---\nx\n")
+
+    def crash(*a, **kw):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr(Inbox, "_file_away", crash)
+        with pytest.raises(OSError):
+            Inbox(home, runner=Runner(), progress=lambda m: None).run_store("general")
+    assert (box / "fix.md").exists()
+    plan = Inbox(home, runner=Runner(), progress=lambda m: None).plan_store("general")
+    assert [n["status"] for n in plan["notes"]] == ["dreamed, to move"]
+    runner = Runner()
+    assert Inbox(home, runner=runner, progress=lambda m: None).run_store("general")
+    assert runner.calls == []
+    result = json.loads(next((box / "done").rglob("fix.md.result.json")).read_text())
+    assert result["status"] == "applied" and result["dream"]
+    assert result["changed"] == ["/money.md"]

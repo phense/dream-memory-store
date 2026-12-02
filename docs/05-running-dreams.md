@@ -579,10 +579,17 @@ store while you follow them.
 is not restored; add it back by hand or let the next dream's organizer do it.
 
 Handled notes move to `done/<YYYY-MM>/`; a removal or correction leaves
-`<note>.result.json` next to it and a line in `<DMS_HOME>/records/inbox-actions.jsonl`. A
-note with invalid frontmatter, a special file (`_index.md`, `_pinned.md`, …) or a target the
-store never had moves to `rejected/` with the reason and changes nothing; the run then exits
-with status 1. A correction or plain note whose dream fails stays in the inbox for the next
+`<note>.result.json` next to it and a line in `<DMS_HOME>/records/inbox-actions.jsonl`.
+A note name can be used again. A note whose text differs from the note dreamed earlier under
+the same name is a new note and gets its own dream. If `done/<YYYY-MM>/` or `rejected/`
+already holds that name, the note is filed as `<note>-2.md` (then `-3`, …) with its result
+next to it, and the result's `filed_as` names the file; nothing filed earlier is
+overwritten. A note that was dreamed but not yet moved, because a run stopped in between, is
+moved without a second dream.
+
+A note with invalid frontmatter, a special file (`_index.md`, `_pinned.md`, …) or a target
+the store never had moves to `rejected/` with the reason and changes nothing; the run then
+exits with status 1. A correction or plain note whose dream fails stays in the inbox for the next
 run. Files whose names start with `_` or `.` are not read as notes.
 
 Removals and corrections can be switched off without touching the notes: set
