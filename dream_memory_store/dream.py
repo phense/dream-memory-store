@@ -360,11 +360,13 @@ class Dreams:
         return [self.get(r["id"]) for r in rows if not alive(r["pid"])]
 
     def recover_stale(self, store: str | None = None, alive=pid_alive,
-                      only_store: bool = False) -> list[dict]:
+                      only_store: bool = False, resume=None) -> list[dict]:
         """Cancel every stale dream (see ``stale``), or with ``only_store`` only those that
         write ``store``. Those that write ``store`` (its output store, or its input store when
         it had none yet) are also resumed: the result lists ``{"dream", "store", "resumed"}``
-        with the new pending dream's id, or ``None``."""
+        with the new pending dream's id, or ``None``. ``resume``, a function of the stale
+        dream, can hold one back: it is canceled, not resumed, and its entry gets
+        ``"held": True``."""
         target = self.stores.get(store)["id"] if store else None
         out = []
         for dream in self.stale(alive):
@@ -375,6 +377,10 @@ class Dreams:
                 continue
             self.cancel(dream["id"])
             resumed = None
+            if target and writes == target and resume is not None and not resume(dream):
+                out.append({"dream": dream["id"], "store": writes, "resumed": None,
+                            "held": True})
+                continue
             if target and writes == target:
                 try:
                     resumed = self.resume(dream["id"])["id"]

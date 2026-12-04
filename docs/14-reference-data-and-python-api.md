@@ -204,7 +204,7 @@ Each `dms eval` run appends one line to `eval/history.jsonl`:
 | `DMS_HOME` | `config.default_home` | Data directory. Default `~/.local/share/dream-memory-store`. |
 | `DMS_MODEL` | `dms dream create`, `dms dream organize`, `dms nightly`, `dms inbox run`, `dms eval` | Default of `--model`. Default `sonnet`. |
 | `DMS_PARALLEL` | `dms dream create`, `dms nightly`, `dms inbox run` | Default of `--parallel`. Default `4`; `3` for `dms inbox run`. |
-| `DMS_INBOX_ACTIONS_DISABLED` | `dms inbox run` | `1`, `true`, `yes` or `on` leaves removal and correction notes in the inbox untouched. |
+| `DMS_INBOX_ACTIONS_DISABLED` | `dms inbox run` | `1`, `true`, `yes` or `on` leaves removal and correction notes in the inbox untouched; a stale correction dream is canceled, not resumed. |
 | `DMS_CLAUDE_BIN` | runner | Path of the Claude Code CLI. Default: `claude` on `PATH`. |
 | `DMS_USE_API_KEY` | runner | `1` keeps `ANTHROPIC_API_KEY` in the agents' environment. Otherwise it is removed so the local Claude login is used. |
 | `DMS_CLAUDE_TOKEN_FILE` | runner | File holding a token from `claude setup-token`. Default `~/.config/dream-memory-store/claude-oauth-token`. Read only when the file exists and `CLAUDE_CODE_OAUTH_TOKEN` is not set. |

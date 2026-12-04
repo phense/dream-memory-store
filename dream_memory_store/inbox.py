@@ -36,7 +36,8 @@ note whose frontmatter is invalid, names a file the store never had or names a f
 Files whose names start with ``_`` or ``.`` are not notes (drafts, switches).
 
 Before a store's notes are read, its stale dreams (left ``running`` by a killed run) are
-canceled and what is left of them runs, so their notes are not dreamed twice.
+canceled and what is left of them runs, so their notes are not dreamed twice. While inbox
+actions are disabled, a stale correction dream is only canceled, not resumed.
 
 Kill switch: ``DMS_INBOX_ACTIONS_DISABLED=1`` or a file ``DMS_HOME/inbox/.actions-disabled``
 leaves remove/correct notes untouched in the inbox; plain notes still go in.
@@ -372,11 +373,18 @@ class Inbox:
 
     def _recover(self, store: dict) -> bool:
         """Cancel the store's stale dreams (a killed run left them ``running``) and run what is
-        left of them, so their notes count as dreamed and are not dreamed a second time."""
-        recovered = self.dreams.recover_stale(store["id"], only_store=True)
+        left of them, so their notes count as dreamed and are not dreamed a second time. While
+        inbox actions are disabled, a correction dream is only canceled: its note stays in the
+        inbox and is dreamed anew once actions are enabled again."""
+        disabled = actions_disabled(self.root)
+        recovered = self.dreams.recover_stale(
+            store["id"], only_store=True,
+            resume=lambda d: not (disabled and d["instructions"] == CORRECTION))
         for r in recovered:
             self.progress(f"{store['slug']}: stale dream {r['dream']} canceled"
-                          + (f", resumed as {r['resumed']}" if r["resumed"] else ""))
+                          + (f", resumed as {r['resumed']}" if r["resumed"] else "")
+                          + (", not resumed: it is a correction dream and inbox actions are"
+                             " disabled" if r.get("held") else ""))
         resumed = [r["resumed"] for r in recovered if r["resumed"]]
         if not resumed:
             return True

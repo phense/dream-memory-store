@@ -621,7 +621,9 @@ The `status` in a correction's result says how far it can be trusted:
 
 Removals and corrections can be switched off without touching the notes: set
 `DMS_INBOX_ACTIONS_DISABLED=1`, or create the file `<DMS_HOME>/inbox/.actions-disabled`.
-Such notes then stay in the inbox untouched; plain notes still go in.
+Such notes then stay in the inbox untouched; plain notes still go in. A stale correction dream
+of a stopped run is then only canceled, not resumed; its note is dreamed anew once the switch is
+off.
 
 ## Measure whether the memory improves
 

@@ -685,6 +685,38 @@ def test_a_correction_that_failed_in_this_run_is_diffed_not_unverified(home, wor
     assert result["restore_point"] == f"pre-dream/{dream['id']}"
 
 
+def test_the_kill_switch_holds_a_stale_correction_dream(home, world, monkeypatch):
+    stores, store, box = world
+    note(box, "fix.md", "---\naction: correct\ntargets: [money]\nreason: privacy\n---\nx\n")
+    stale = kill_run(home, monkeypatch, "_analyze_group", Runner())
+    (box.parent / ".actions-disabled").write_text("")
+    runner, messages = Runner(), []
+    Inbox(home, runner=runner, progress=messages.append).run_store("general")
+    assert runner.calls == []
+    assert "SECRET-AMOUNT" in stores.retrieve(store["id"], path="/money.md")["content"]
+    assert (box / "fix.md").exists()
+    assert Dreams(home).get(stale)["status"] == "canceled"
+    assert [d["id"] for d in Dreams(home).list()] == [stale]  # nothing resumed
+    assert any("not resumed" in m and stale in m for m in messages)
+    # with the switch off again, the note is dreamed and applied
+    (box.parent / ".actions-disabled").unlink()
+    assert Inbox(home, runner=Runner(), progress=lambda m: None).run_store("general")
+    assert "SECRET-AMOUNT" not in stores.retrieve(store["id"], path="/money.md")["content"]
+    result = json.loads(next((box / "done").rglob("fix.md.result.json")).read_text())
+    assert result["status"] == "applied" and result["changed"] == ["/money.md"]
+
+
+def test_the_kill_switch_still_resumes_a_stale_plain_note_dream(home, world, monkeypatch):
+    stores, store, box = world
+    note(box, "n1.md", "fact\n")
+    stale = kill_run(home, monkeypatch, "_organize", Runner())
+    monkeypatch.setenv("DMS_INBOX_ACTIONS_DISABLED", "1")
+    runner = Runner()
+    assert Inbox(home, runner=runner, progress=lambda m: None).run_store("general")
+    assert len(runner.organizer_systems()) == 1
+    assert Dreams(home).get(stale)["status"] == "canceled"
+
+
 # --- cost limit and protect paths for the whole inbox run -----------------------------------
 
 class CostlyRunner(EditingRunner):
