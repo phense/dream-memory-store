@@ -27,6 +27,11 @@ Differences, all local:
   in ``mounts.json``) and any ``options.protect`` path are closed to the agents by deny rules.
   If one changes anyway, the dream writes it back before the change is recorded and lists it
   under ``report.protected.restored``.
+- Cost limit: ``max_cost_usd`` stops a dream between agents once the agents' reported
+  list-price cost reaches it; the dream ends ``failed`` with ``error.type`` ``cost_limit`` and
+  ``resume`` continues it. ``run_chain(budget_usd=...)`` shares one budget across a chain.
+- Stale dreams: ``recover_stale`` cancels dreams recorded as running whose process is gone
+  and, for one store, resumes them (``dms nightly`` does this before it starts).
 - Audit: after the agents, ``report.audit`` lists possible secrets, dead ``[[links]]``,
   contact counts and missing fixed files, each marked ``new`` when the dream added it.
 """
@@ -122,6 +127,7 @@ class DreamOptions:
     resumed_from: str | None = None  # the failed or canceled dream this one continues
     chain_into: str | None = None  # dream in place into the output store of this dream
     protect: list[str] = field(default_factory=list)  # memory paths no agent may change
+    max_cost_usd: float | None = None  # stop between agents once this list-price cost is reached
 
 
 LIMIT_HIT = re.compile(r"hit your .{0,40}limit", re.I)
@@ -180,6 +186,22 @@ class Usage:
 
 class Canceled(Exception):
     pass
+
+
+class CostLimit(Exception):
+    pass
+
+
+def pid_alive(pid: int | None) -> bool:
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def preloaded_paths(paths: Paths, stores: Stores, store_id: str) -> list[str]:
@@ -283,18 +305,24 @@ class Dreams:
         return chain
 
     def run_chain(self, dream_ids: list[str], progress=print,
-                  cancel_rest: bool = False) -> list[dict]:
+                  cancel_rest: bool = False, budget_usd: float | None = None) -> list[dict]:
         """Run dreams one after another; stop at the first that does not complete.
 
         Completed dreams in the list are skipped. After a stop the remaining dreams stay
         ``pending`` (to run later, for example after ``resume``), or are canceled with
-        ``cancel_rest``. Returns every dream of the list in its current state."""
+        ``cancel_rest``. ``budget_usd`` is one cost limit for all dreams this call runs:
+        each gets what is left as its ``max_cost_usd`` (or its own, if lower). Returns every
+        dream of the list in its current state."""
         results: list[dict] = []
+        spent = 0.0
         for n, dream_id in enumerate(dream_ids):
             dream = self.get(dream_id)
             if dream["status"] == "pending":
+                if budget_usd is not None:
+                    self._limit_cost(dream, budget_usd - spent)
                 progress(f"[chain] dream {n + 1}/{len(dream_ids)}: {dream_id}")
                 dream = self.run(dream_id, progress=progress)
+                spent += float((dream.get("usage") or {}).get("cost_usd_list_price") or 0.0)
             results.append(dream)
             if dream["status"] != "completed":
                 rest = dream_ids[n + 1:]
@@ -305,6 +333,44 @@ class Dreams:
                 results += [self.get(other) for other in rest]
                 break
         return results
+
+    def set_max_cost(self, dream_id: str, usd: float | None) -> dict:
+        """Set or clear the cost limit of a pending dream."""
+        dream = self.get(dream_id)
+        if dream["status"] != "pending":
+            raise ValueError(f"dream {dream_id} is {dream['status']}, not pending")
+        self._set(dream_id, options={**dream["options"], "max_cost_usd": usd})
+        return self.get(dream_id)
+
+    def _limit_cost(self, dream: dict, left: float) -> None:
+        opts = dict(dream["options"])
+        own = opts.get("max_cost_usd")
+        opts["max_cost_usd"] = round(max(0.0, left if own is None else min(own, left)), 4)
+        self._set(dream["id"], options=opts)
+
+    def stale(self, alive=pid_alive) -> list[dict]:
+        """Dreams recorded as ``running`` whose process is gone."""
+        with self._lock:
+            rows = self.db.execute("select id, pid from dreams where status='running'"
+                                   " order by created_at").fetchall()
+        return [self.get(r["id"]) for r in rows if not alive(r["pid"])]
+
+    def recover_stale(self, store: str | None = None, alive=pid_alive) -> list[dict]:
+        """Cancel every stale dream (see ``stale``). Those that write ``store`` (its output
+        store, or its input store when it had none yet) are also resumed: the result lists
+        ``{"dream", "store", "resumed"}`` with the new pending dream's id, or ``None``."""
+        target = self.stores.get(store)["id"] if store else None
+        out = []
+        for dream in self.stale(alive):
+            self.cancel(dream["id"])
+            writes = next((o["memory_store_id"] for o in dream["outputs"] or []
+                           if o.get("type") == "memory_store"), None) or next(
+                i["memory_store_id"] for i in dream["inputs"] if i["type"] == "memory_store")
+            resumed = None
+            if target and writes == target:
+                resumed = self.resume(dream["id"])["id"]
+            out.append({"dream": dream["id"], "store": writes, "resumed": resumed})
+        return out
 
     def get(self, dream_id: str) -> dict:
         with self._lock:
@@ -421,6 +487,13 @@ class Dreams:
                 time.sleep(min(60.0, max(0.0, deadline - time.monotonic())))
         return res
 
+    def _check_cost(self, usage: Usage, opts: DreamOptions) -> None:
+        if opts.max_cost_usd is not None:
+            with self._lock:
+                spent = usage.cost_usd_list_price
+            if spent >= opts.max_cost_usd:
+                raise CostLimit()
+
     def _check_canceled(self, dream_id: str) -> None:
         if self.get(dream_id)["status"] == "canceled":
             raise Canceled()
@@ -465,6 +538,7 @@ class Dreams:
                         "changes": [], "groups": [], "organizer_passes": [], "denials": []}
         output = None
         was_protected = False
+        mem_dir, fixed, audit_before = None, {}, None
         try:
             if opts.chain_into:  # a later batch of a chain: the first batch's output store
                 store_in = {"type": "memory_store",
@@ -507,6 +581,7 @@ class Dreams:
                       for i in range(0, len(input_paths), opts.group_size)]
             for g, group in enumerate(groups, 1):
                 self._check_canceled(dream_id)
+                self._check_cost(usage, opts)
                 progress(f"[{dream_id}] group {g}/{len(groups)}: {len(group)} analyzers")
                 results = self._analyze_group(dream_id, group, analyzer_system, mem_dir,
                                               inputs_dir, opts, records, usage, deny)
@@ -537,13 +612,13 @@ class Dreams:
                     pending_pages.clear()
             self._check_canceled(dream_id)
             if opts.final_organize:
+                self._check_cost(usage, opts)
                 progress(f"[{dream_id}] organizer")
                 self._organize(dream_id, organizer_system, mem_dir, opts, records, usage, report,
                                scope=None, label="final", deny=deny)
             self._restore_fixed("stub-sweep")
             report["stubs_removed"] = self._sweep_stubs(output, dream_id, fixed)
             report["index_entries_counted"] = self._count_index(mem_dir)
-            report["audit"] = audit.diff(audit_before, audit.audit_store(mem_dir, sorted(fixed)))
             status, error = "completed", None
             if report["inputs_processed"] < report["inputs_expected"]:
                 status = "failed"
@@ -554,6 +629,12 @@ class Dreams:
                 error = {"type": "organizer_failed", "message": "the organizer did not finish"}
         except Canceled:
             status, error = "canceled", None
+        except CostLimit:
+            status, error = "failed", {
+                "type": "cost_limit",
+                "message": f"stopped at ${usage.cost_usd_list_price:.2f} of the"
+                           f" ${opts.max_cost_usd:.2f} limit (list price); `dms dream resume"
+                           f" {dream_id}` continues"}
         except Exception as exc:  # keep partial output, as the API does
             status, error = "failed", {"type": "internal_error",
                                        "message": f"{type(exc).__name__}: {exc}"}
@@ -564,6 +645,9 @@ class Dreams:
                     self._restore_fixed("final")
                     self._guard = None
                     self.stores.sync(output["id"], actor=f"{dream_id}:final")
+                    if mem_dir is not None:  # also after a failed, canceled or stopped dream
+                        report["audit"] = audit.diff(audit_before,
+                                                     audit.audit_store(mem_dir, sorted(fixed)))
                 finally:
                     if was_protected:  # leave the store as accessible as it was before
                         self.stores.protect(output["id"], writable=False)
@@ -672,6 +756,7 @@ class Dreams:
                        deny=()):
         def one(path: Path):
             self._check_canceled(dream_id)
+            self._check_cost(usage, opts)
             message = (
                 f"Your assigned transcript file: {path}\n"
                 f"The shared memory directory: {mem_dir}\n"

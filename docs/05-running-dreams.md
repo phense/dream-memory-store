@@ -459,6 +459,13 @@ dms nightly --store team-wiki --source claude-code,codex --project my-app
   it are canceled, and the command exits with status 1. The old window is kept for the next
   run. To finish the failed dream's sessions, run `dms dream resume <dream-id> --wait` with
   the id from the output.
+- **Dreams that died.** A dream whose process was killed (a closed terminal, a reboot) stays
+  `running` in the records. Before it imports anything, `dms nightly` cancels such dreams and
+  resumes those of its store, so their sessions are not lost; the output lists them under
+  `recovered`. `--no-recover` turns this off.
+- **Cost.** `--max-cost 20` stops the night once its dreams have used 20 US dollars at list
+  price. The dream that reaches the limit ends `failed` with `cost_limit`, and the next night
+  continues where it stopped.
 
 To run it at 1 AM, add a line to your crontab (`crontab -e`). Use full paths, because cron
 does not load your shell profile or virtual environment:
