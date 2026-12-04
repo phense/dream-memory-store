@@ -3,8 +3,9 @@
 Each check ends ``ok``, ``warn`` or ``fail``; any ``fail`` makes ``dms doctor`` exit with 1.
 The checks cover the Claude Code CLI and its login, the API-key rule of the agent runner,
 git, free space for ``DMS_HOME`` and the temporary directory, the state of every store
-(git repository, uncommitted files, memory count, size of ``_index.md``) and dreams that
-are recorded as ``running`` although their process is gone.
+(git repository, uncommitted files, memory count, size of ``_index.md``, the audit of
+``audit.py``: possible secrets, dead links, missing fixed files) and dreams that are
+recorded as ``running`` although their process is gone.
 
 The calls to ``claude`` go through one injectable function, so tests run without the CLI.
 """
@@ -19,6 +20,7 @@ import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from .audit import audit_store, summary
 from .config import Paths
 from .mount import LARGE_INDEX_BYTES
 from .runner import TOKEN_FILE, child_env, claude_binary
@@ -192,7 +194,19 @@ def check_store(stores: Stores, store: dict) -> list[Check]:
                                 f"_index.md is {max(1, round(size / 1000))} KB"))
     else:
         checks.append(Check(f"store {slug}: index", "ok", "no _index.md yet"))
+    checks.append(check_audit(stores, store))
     return checks
+
+
+def check_audit(stores: Stores, store: dict) -> Check:
+    """Possible secrets, dead links and missing fixed files; contact counts as detail."""
+    from .dream import preloaded_paths
+    slug = store["slug"]
+    result = audit_store(store["mount_path"], preloaded_paths(stores.paths, stores,
+                                                             store["id"]))
+    bad = result["secrets_count"] or result["dead_links_count"] or result["protected_missing"]
+    return Check(f"store {slug}: audit", "warn" if bad else "ok", summary(result),
+                 f"dms store audit {slug} (lists every finding)" if bad else "")
 
 
 def check_dreams(stores: Stores, alive=pid_alive) -> list[Check]:

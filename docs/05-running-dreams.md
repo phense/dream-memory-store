@@ -175,7 +175,11 @@ In a good result, `report.inputs_processed` equals `report.inputs_expected`,
 `report.failures` is empty, `report.organized` is `true` and `usage.permission_denials` is
 `0`; otherwise `report.denials` lists the refused calls (see
 [Troubleshooting T-03](10-troubleshooting.md#t-03-the-dream-report-shows-permission-denials)). `report.changes` lists what the organizer merged, renamed or fixed, and
-`report.stubs_removed` the stub files that were cleaned up. Contradictions the organizer
+`report.stubs_removed` the stub files that were cleaned up. `report.audit` shows possible
+secrets and dead `[[links]]` (`new_secrets` and `new_dead_links` are the ones this dream
+added), and `report.protected.restored` any fixed file such as `/_pinned.md` that an agent
+changed and the dream wrote back (see [Fixed files](13-reference-cli.md#fixed-files)).
+Contradictions the organizer
 could not settle appear in the files as lines starting with `CONFLICT:`; search for them with
 `grep -r "CONFLICT:" <output mount_path>`.
 

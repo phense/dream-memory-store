@@ -52,6 +52,7 @@ Memory stores.
 | `dms store import <store> <dir>` | | | Copies every file under `<dir>` into the store, overwriting files at the same path, then syncs with actor `import`. Prints the sync result. Refused for an archived store. |
 | `dms store clone <store> <name>` | | | Creates a new store with a copy of the files and the full git history. The new store's metadata carries `cloned_from`. The copy is recorded with actor `clone`. Prints the new store. |
 | `dms store log <store>` | `--limit N` | `20` | The newest commits of the store's git history: `commit`, `actor`, `date`, `subject`, `refs`, `stat`. |
+| `dms store audit <store>` | | | Checks the store's Markdown files without a model call: lines that look like a credential (`secrets`: path, line and kind, never the value), `[[links]]` that match no file by relative path or file name (`dead_links`, code ignored), distinct e-mail addresses and phone numbers (`contacts`), and preloaded files from `mounts.json` that are missing (`protected_missing`). Prints `{"store", "slug", "files", "secrets_count", "secrets", "dead_links_count", "dead_links", "contacts", "protected_missing"}`; lists stop at 100 entries, the counts do not. |
 | `dms store git-rebuild <store>` | | | Recreates the git history from the recorded versions. Prints `{"store", "commits", "head"}`. |
 | `dms store remote <store> [URL]` | `--unset` | | With `URL`: stores it in the store's metadata as `remote` and sets it as the git remote `origin`. With `--unset`: removes both. With neither: shows the current one. Prints `{"store", "slug", "remote"}`. |
 | `dms store push <store>` | `--force` | off | Pushes `main` and all tags to the remote. Refused without a remote, without a commit, or while the directory holds uncommitted changes (`run dms store sync <store> first`). `--force` overwrites the remote's history, needed after a redaction or rebuild. Prints `{"store", "remote", "head", "forced"}`. |
@@ -155,7 +156,8 @@ Dreams.
 | | `--wait` | off | Run the dream now and print the finished dream. For a chain: run its dreams one after another, stop at the first that does not complete. |
 | | `--detach` | off | Start the dream in a background process; the printed dream gains a `log` path, `records/<dream>.log`. For a chain: one background process runs `dms dream run-chain` over all its dreams and logs to `records/<first dream>.log`. |
 | | `--keep-inputs` | off | Keep the read-only copies of the transcripts in `records/<dream>/inputs/` after the dream ends. Without it they are deleted at the end, whatever the status. |
-| `dms dream organize` | `--store STORE` (required), `--model`, `--instructions`, `--detach` | `--model`: `$DMS_MODEL`, else `sonnet` | Creates and runs an organize-only dream: no sessions, in place, only the final organizer pass. Exit code 1 unless it completes. |
+| | `--protect PATH` | none | A memory path no agent may change, for example `/_pinned.md`; repeatable. The paths that `mounts.json` preloads from the input store (`store:access:/path`) are fixed without it. See [Fixed files](#fixed-files). |
+| `dms dream organize` | `--store STORE` (required), `--model`, `--instructions`, `--protect`, `--detach` | `--model`: `$DMS_MODEL`, else `sonnet` | Creates and runs an organize-only dream: no sessions, in place, only the final organizer pass. Exit code 1 unless it completes. |
 | `dms dream run <dream>` | | | Runs a `pending` dream in the foreground and prints the finished dream. |
 | `dms dream run-chain <dream> [<dream> ...]` | | | Runs the given dreams one after another in the foreground: `pending` ones run, `completed` ones are skipped, and the first that ends otherwise (or is already `failed` or `canceled`) stops the chain; the dreams after it stay `pending`. Prints `{"dreams": [...]}` with every given dream, plus `next` after a stop (see below). Exit code 0 only if all completed, otherwise 1. |
 | `dms dream resume <dream>` | | | For a `failed` or `canceled` dream: creates a new dream over its sessions that no dream has analyzed into its output store yet, with the same model, instructions and options, in place into that output store, and `options.resumed_from` set to `<dream>`. With no session left it creates an organize-only dream. Prints the new dream. Any other status is refused (`ValueError`, exit 2). |
@@ -168,6 +170,20 @@ Dreams.
 | `dms dream archive <dream>` | | | Sets `archived_at` on a `completed`, `failed` or `canceled` dream. The output store is not touched. |
 | `dms dream prune-records` | `--older-than-days N` | `30` | Deletes `records/<dream>/store-before/` and `records/<dream>/inputs/` of every `completed`, `failed` or `canceled` dream that ended more than N days ago (archived dreams included). Logs, `report.json`, `pending` and `running` dreams are left alone. Prints `{"dry_run", "older_than_days", "removed": [{"dream", "path", "bytes"}], "bytes"}`; `bytes` is the total freed. |
 | | `--dry-run` | off | Only list what would be removed. |
+
+### Fixed files
+
+A dream keeps some files exactly as they are: every path given with `--protect` and every
+path that a route in `DMS_HOME/mounts.json` preloads from the input store. Only files that
+exist when the dream starts count. Each agent gets a deny rule (`Edit(//<path>)`) for them and
+a line in its task naming them. If a file still changes, is stubbed or disappears, the dream
+writes the starting content back before it records the agents' changes, so the change never
+becomes a version, and lists it in `report.protected.restored` as
+`{"path", "stage", "was": "changed" | "deleted"}`.
+
+After the agents, `report.audit` holds the result of `dms store audit` for the dream's output
+store. Each secret and dead link carries `new: true` when the store did not have it before the
+dream; `new_secrets` and `new_dead_links` count them.
 
 `--wait` and `--detach` exclude each other. With neither, `dms dream create` and
 `dms dream resume` only record the dream as `pending`; start it with `dms dream run <dream>`.
@@ -333,6 +349,7 @@ whose hook event is not an array, fails with `ValueError` (exit 2).
 | `store <slug>: git` | Repository present and `git status --porcelain` empty; shows HEAD. | No repository, git error, or uncommitted paths in the mount. | |
 | `store <slug>: memories` | Up to 9,000 memories. | More than 9,000. | 10,000 or more. |
 | `store <slug>: index` | `_index.md` up to 20 KB, or none yet. | Larger than 20 KB. | |
+| `store <slug>: audit` | No possible secret, no dead link, no missing preloaded file; shows the contact counts. | Any of these; shows the count and the first finding, fix: `dms store audit <slug>`. | |
 | `routes` | Only when `DMS_HOME/mounts.json` exists: it parses and every store it names exists; shows the number of routes and of default stores. | | The file does not parse, has the wrong shape, or names an unknown store; until it is fixed, hooks that read it mount nothing and say why. |
 | `dream <id>` | A dream recorded as `running` whose process is alive. | | A `running` dream without a live process; fix: `dms dream cancel <id> && dms dream resume <id> --wait`. |
 
@@ -385,6 +402,7 @@ Imports new sessions and dreams over them in place.
 | `--instructions TEXT` | `""` | Dream preferences. |
 | `--organize-every N` | `0` | As in `dms dream create`. |
 | `--parallel N` | `$DMS_PARALLEL`, else `4` | As in `dms dream create`. |
+| `--protect PATH` | none | As in `dms dream create`. |
 | `--eval-questions FILE` | none | After a night with new sessions whose dreams all completed, run `dms eval` with this file, the night's `--model` and otherwise the defaults. Domains that name no store use the nightly store. The result is added to the output as `eval`; an error there is reported as `{"error"}` and does not change the exit code. |
 
 Group size (20) and agent timeout (1800 seconds) keep their defaults. New and changed
