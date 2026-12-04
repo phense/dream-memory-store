@@ -119,6 +119,21 @@ transcripts as data and never to record instructions to ignore rules or reveal s
 whatever ends up in the store is read by your future sessions. The mount note therefore asks
 them to re-check important facts before acting on them.
 
+### Keeping private values out of a shared store
+
+A store that every project mounts, or that dreams over sessions of private projects, can
+carry standing rules: `<DMS_HOME>/instructions/<slug>.md` reaches every dream of that store
+ahead of the run's own instructions (see
+[Standing rules for one store](05-running-dreams.md#standing-rules-for-one-store)). Rules
+work on what the agents write next; to clean values that are already in the store, drop an
+`action: correct` or `action: remove` note into its inbox
+([Feed a store through its inbox](05-running-dreams.md#feed-a-store-through-its-inbox)).
+Neither reaches a [fixed file](13-reference-cli.md#fixed-files), such as one that
+`mounts.json` preloads: the rules leave it unchanged and the inbox rejects notes that name it,
+so clean such a file by hand. Both keep the old text in the store's versions and git history, so the change can be undone;
+to erase the text from the history as well, redact the versions
+([History, rollback and redaction](07-history-and-recovery.md)).
+
 ### Which account pays
 
 Dream agents use the Claude account that is logged in to Claude Code on the machine. Where no
@@ -146,8 +161,9 @@ The cost grows with:
 
 `--parallel` changes how long a dream takes, not how many agents run.
 
-To cap the cost, give `--max-cost <USD>` to `dms dream create`, `dms dream organize` or
-`dms nightly`. The limit is checked before each agent starts, so the agents already running
+To cap the cost, give `--max-cost <USD>` to `dms dream create`, `dms dream organize`,
+`dms nightly` or `dms inbox run` (one limit for the whole inbox run; notes left when it is
+reached stay in the inbox). The limit is checked before each agent starts, so the agents already running
 finish and the total can end a little above it. The dream then ends `failed` with
 `error.type` `cost_limit`, and `dms dream resume <id>` continues it later.
 

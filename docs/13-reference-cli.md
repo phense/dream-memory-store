@@ -176,7 +176,9 @@ Dreams.
 ### Fixed files
 
 A dream keeps some files exactly as they are: every path given with `--protect` and every
-path that a route in `DMS_HOME/mounts.json` preloads from the input store. Only files that
+path that a route in `DMS_HOME/mounts.json` preloads from the input store. The store's
+standing rules do not clean them, and `dms inbox run` rejects removal and correction notes
+that name them. Only files that
 exist when the dream starts count. Each agent gets a deny rule (`Edit(//<path>)`) for them and
 a line in its task naming them. If a file still changes, is stubbed or disappears, the dream
 writes the starting content back before it records the agents' changes, so the change never
@@ -412,7 +414,7 @@ Imports new sessions and dreams over them in place.
 |---|---|---|
 | `--store STORE` | required | The store to update in place. |
 | `--source LIST` | `claude-code,codex,agy` | Comma-separated sources. Each must support discovery, except `text:<glob>`: note files (`.md`, `.txt`, `.log`, `.markdown`) matching the glob (`~` expanded, `**` recursive), each imported as one `text` session. A comma inside `{...}` belongs to the glob. Repeat `text:` for several globs. See [Notes in the nightly run](#notes-in-the-nightly-run). |
-| `--exclude-text GLOB` | none | Skip note files whose full path or file name matches, for example `MEMORY.md`. Repeatable. |
+| `--exclude-text GLOB` | none | Skip note files whose full path or file name matches, for example `MEMORY.md`. Repeatable. Files under `DMS_HOME` (inbox notes, memory files, session copies) are always skipped. |
 | `--project TEXT` | none | Only sessions whose project path contains `TEXT`. Repeat the option or separate values with commas for several projects; a session that matches more than one is dreamed over once. |
 | `--exclude-project TEXT` | none | Skip sessions whose project path contains `TEXT`, for example a subfolder where a tool runs `claude -p` on its own. Repeatable and comma-separated like `--project`. |
 | `--since WHEN` | last successful run, else 24 hours ago | Start of the window. |
@@ -446,14 +448,32 @@ first night (no `text_files` yet) only files modified since the window start are
 the others are recorded as known, so pointing the run at a folder of old notes does not
 dream over all of them at once. `text_files` is saved only when every dream of the night
 completed: after a failed night the same files are taken again, even though their sessions
-exist already. Files that cannot be read are left out of `text_files` and retried.
+exist already. Files that cannot be read are left out of `text_files` and retried. Files under
+`DMS_HOME` are never taken, even when a glob covers them: inbox notes are for `dms inbox run`,
+and the memory files and session copies there are no notes.
+
+## inbox
+
+Takes in the notes in `<DMS_HOME>/inbox/<store>/`; see
+[Feed a store through its inbox](05-running-dreams.md#feed-a-store-through-its-inbox).
+
+| Command | Options | Meaning |
+|---|---|---|
+| `dms inbox plan [STORE ...]` | `--protect PATH` (repeatable) | Prints `{<store>: {"store", "inbox", "actions_disabled", "store_rules", "inbox_instructions", "notes": [{"note", "action", "status", "targets", "reason", "errors"}]}}`. Status is `to_dream`, `ready` (a removal), `rejected`, `dreamed, to move` or `skipped (actions disabled)`. A removal or correction note that names a [fixed file](#fixed-files) is `rejected`. Imports, dreams and moves nothing. Exit code 1 when a store could not be planned (for example an inbox folder that names no store), else 0. |
+| `dms inbox run [STORE ...]` | `--model` (`$DMS_MODEL`, else `sonnet`), `--parallel` (`$DMS_PARALLEL`, else `3`), `--protect PATH` (repeatable), `--max-cost USD` | `--protect`: as in `dms nightly`, and removal or correction notes that name such a path are rejected. `--max-cost`: one cost limit for the whole run, every store, note and resumed dream together; notes left when it is reached stay in the inbox. Per store: first cancels the store's stale dreams and runs what is left of them (a correction dream with nothing left, or any correction dream while inbox actions are disabled, is not resumed), then applies `action: remove` notes, then dreams each `action: correct` note in its own dream (one analyzer, no organizer) and checks that note's `changed` files against its own targets (`out_of_scope`; `status` `not_applied` when none of them changed or one was written back as a fixed file, `applied_unverified` when the note's dream is from an earlier, stopped run, or changed no target after a stopped dream of the note), then dreams the plain notes (group size 20, with organizer), all in place. A note that reuses the name of an earlier, filed note (even an identical copy) gets its own dream and is filed as `<name>-2.md`, …. Progress goes to standard error. Exit code 1 when a dream did not complete, a note was rejected or not applied, the cost limit left notes behind, or a store failed. |
+
+Without a store name both commands take every folder in `<DMS_HOME>/inbox/` whose name does
+not start with `_` or `.`. An error of one store (for example an inbox folder that names no
+store) is reported on standard error and the other stores still run. The same logic runs as
+`python -m dream_memory_store.inbox [--dry-run] [--max-cost USD] [--protect PATH ...]
+[STORE ...]`, which skips named stores that have no inbox folder.
 
 ## Errors and exit codes
 
 | Exit code | When |
 |---|---|
 | `0` | Success. `dms dream create` without `--wait` returns 0 once the dream is recorded or started, whatever its later outcome. |
-| `1` | `dms dream create --wait`, `dms dream resume --wait`, `dms dream run`, `dms dream run-chain`, `dms dream organize` or `dms nightly`: a dream did not complete. `dms store delete` without `--yes`. `dms doctor`: a check failed. |
+| `1` | `dms dream create --wait`, `dms dream resume --wait`, `dms dream run`, `dms dream run-chain`, `dms dream organize`, `dms nightly` or `dms inbox run`: a dream did not complete; `dms inbox run` also when a note was rejected or not applied, the cost limit left notes behind, or a store failed. `dms inbox plan`: a store could not be planned. `dms store delete` without `--yes`. `dms doctor`: a check failed. |
 | `2` | A refused request, printed on standard error as `{"error": {"type": …, "message": …}}`. Invalid command-line arguments also exit with 2, with argparse's usage message instead of JSON. |
 | git's code | `dms git`. |
 

@@ -40,10 +40,14 @@ variable change it. The directories are created on first use.
 | `records/<dream-id>/store-before/` | | Copy of the store before an in-place dream, made only when git is missing or the store has no commit (and by in-place dreams before `pre-dream/` tags). Not part of the git history. Removed by `prune_records`. |
 | `records/<dream-id>/report.json` | | `{"report": …, "usage": …}` at the end of the run. |
 | `records/<dream-id>.log` | | Output of a dream started with `--detach`; for a chain, the log of the whole chain under the first dream's id. |
-| `git/<slug>.git` | `git/` is `0700` | The store's git repository; its work tree is `memory/<slug>/`. Tags: `dream/<dream-id>` on the result of a completed dream, `pre-dream/<dream-id>` on the state an in-place dream started from. A shared store has the remote `origin` and, after a pull, `refs/remotes/origin/main`. During a rebuild `<slug>.git.rebuild` and `<slug>.git.old` exist briefly. |
+| `git/<slug>.git` | `git/` is `0700` | The store's git repository; its work tree is `memory/<slug>/`. Tags: `dream/<dream-id>` on the result of a completed dream, `pre-dream/<dream-id>` on the state an in-place dream started from, `pre-inbox/<YYYYMMDDTHHMMSS>-<note>` on the state before an inbox removal (the restore point of its `undo_steps`). A shared store has the remote `origin` and, after a pull, `refs/remotes/origin/main`. During a rebuild `<slug>.git.rebuild` and `<slug>.git.old` exist briefly. |
 | `locks/<memstore-id>.lock` | | File locked with `flock` while a store is written. |
 | `mounts.json` | | Optional. The routes: which stores a session gets, chosen by its working directory. Written by you, read by the hooks, `dms routes`, `dms mount-note`, `dms install --routes` and `dms doctor`. Format: [routes in the CLI reference](13-reference-cli.md#routes). |
-| `nightly-<state>.json` | | `{"last_run": "<ISO time>"}` of the last fully completed `dms nightly`; `<state>` is the `--state` name, by default the store's slug. |
+| `instructions/<slug>.md` | | Optional standing rules of a store, passed to every dream of it as `<store_rules>`. See [Standing rules for one store](05-running-dreams.md#standing-rules-for-one-store). |
+| `instructions/<slug>.inbox.md` | | Optional instruction for the plain notes of that store's inbox, added to the built-in one. |
+| `inbox/<slug>/*.md` | | Notes waiting for `dms inbox run`; handled ones move to `done/<YYYY-MM>/` (with `<note>.result.json` for removals and corrections: a removal's `undo_steps` are the commands that restore a file, a correction's `dream` and `session` name its dream and the note's session, and its `changed` and `out_of_scope` cover that dream, its `status` is `applied`, `not_applied` (no target changed, or `restored` names targets written back as fixed files) or `applied_unverified` (the dream is from an earlier, stopped run: no `changed`, check against `restore_point`; or it changed no target but continued stopped dreams of the note, named in `earlier_dreams`); `filed_as` is the note's path under `inbox/<slug>/`, `<note>-2.md`, … when its name was taken), invalid ones to `rejected/`. A reused note name never overwrites an earlier note or result. `inbox/.actions-disabled` switches removals and corrections off. |
+| `records/inbox-actions.jsonl` | | One JSON line per applied or rejected removal or correction note: store, note, action, targets, reason, status and the details of the result. |
+| `nightly-<state>.json` | | `{"last_run": "<ISO time>", "text_files": {"<path>": "<sha256>"}}`: `last_run` is the start of the last fully completed `dms nightly`; `text_files` (only with `text:<glob>` sources) maps each note file to the SHA-256 of its content at the last completed night, see [Notes in the nightly run](13-reference-cli.md#notes-in-the-nightly-run). `<state>` is the `--state` name, by default the store's slug. |
 | `eval/history.jsonl` | | One JSON line per `dms eval` run, see [Eval history](#eval-history). |
 | `eval/results-<YYYYMMDDTHHMMSSZ>.json` | | Results of a `dms eval` run without `--out`: `{"summary", "results", "history"}`. |
 
@@ -198,8 +202,9 @@ Each `dms eval` run appends one line to `eval/history.jsonl`:
 | Variable | Read by | Effect |
 |---|---|---|
 | `DMS_HOME` | `config.default_home` | Data directory. Default `~/.local/share/dream-memory-store`. |
-| `DMS_MODEL` | `dms dream create`, `dms dream organize`, `dms nightly`, `dms eval` | Default of `--model`. Default `sonnet`. |
-| `DMS_PARALLEL` | `dms dream create`, `dms nightly` | Default of `--parallel`. Default `4`. |
+| `DMS_MODEL` | `dms dream create`, `dms dream organize`, `dms nightly`, `dms inbox run`, `dms eval` | Default of `--model`. Default `sonnet`. |
+| `DMS_PARALLEL` | `dms dream create`, `dms nightly`, `dms inbox run` | Default of `--parallel`. Default `4`; `3` for `dms inbox run`. |
+| `DMS_INBOX_ACTIONS_DISABLED` | `dms inbox run` | `1`, `true`, `yes` or `on` leaves removal and correction notes in the inbox untouched; a stale correction dream is canceled, not resumed. |
 | `DMS_CLAUDE_BIN` | runner | Path of the Claude Code CLI. Default: `claude` on `PATH`. |
 | `DMS_USE_API_KEY` | runner | `1` keeps `ANTHROPIC_API_KEY` in the agents' environment. Otherwise it is removed so the local Claude login is used. |
 | `DMS_CLAUDE_TOKEN_FILE` | runner | File holding a token from `claude setup-token`. Default `~/.config/dream-memory-store/claude-oauth-token`. Read only when the file exists and `CLAUDE_CODE_OAUTH_TOKEN` is not set. |
@@ -350,7 +355,7 @@ Claude Code agents, as the tests do.
 | `run_chain` | `run_chain(dream_ids: list[str], progress=print, cancel_rest: bool = False)` | every given dream in its current state. Runs `pending` dreams in order, skips `completed` ones, and stops at the first dream that ends otherwise; the rest stay `pending`, or are canceled with `cancel_rest=True` (as `dms nightly` and the migration script do) |
 | `run` | `run(dream_id: str, progress=print)` | the finished dream dict; `progress` receives one line per group and organizer pass |
 | `analyzed_sessions` | `analyzed_sessions(store: str) -> set[str]` | ids of the sessions already analyzed into `store` (id, slug or name) by dreams whose output it is: all inputs of a completed dream; of a failed or canceled one the first `sum(report.groups[].inputs)` inputs in input order, minus those named in `report.failures` |
-| `resume` | `resume(dream_id: str)` | a new `pending` dream over the sessions of a `failed` or `canceled` dream that `analyzed_sessions` of its output store does not contain, in place into that store, with the same model, instructions and options and `options.resumed_from` set; organize-only when none is left; `ValueError` for other statuses |
+| `resume` | `resume(dream_id: str)` | a new `pending` dream over the sessions of a `failed` or `canceled` dream that `analyzed_sessions` of its output store does not contain, in place into that store, with the same model, instructions and options and `options.resumed_from` set; organize-only when none is left; `ValueError` for other statuses, and when none is left of a dream with `final_organize` off (such as an inbox correction dream) |
 | `prune_records` | `prune_records(older_than_days: int = 30, dry_run: bool = False)` | `{"dry_run", "older_than_days", "removed": [{"dream", "path", "bytes"}], "bytes"}`; deletes `store-before/` and `inputs/` of dreams that ended before the cut-off |
 
 When `options` is omitted, `create` uses `DreamOptions(analyzer_model=model,
@@ -402,6 +407,7 @@ organizer_model=model)`. Otherwise the analyzers and organizer run on the models
 | `protected` | `{"paths", "restored"}`: the fixed files of the dream and each one written back, as `{"path", "stage", "was"}` with `was` `changed` or `deleted`. |
 | `audit` | `dms store audit` of the output store after the agents, with `new` on each secret and dead link the dream added, `new_secrets`, `new_dead_links` and `contacts_before`. |
 | `restore_point` | In-place dreams only. `{"type": "git_tag", "tag": "pre-dream/<id>", "commit", "change"}`, where `change` is the `memchg_…` id at the tag, or `{"type": "snapshot", "path"}` when the store was copied to `store-before/`. |
+| `store_rules` | Only when the store has standing rules: `{"file", "sha256"}` of the `instructions/<slug>.md` the agents got. |
 
 ### Mounts (`dream_memory_store.mount`)
 
@@ -501,6 +507,23 @@ Thresholds: `MIN_FREE_BYTES` (1 GB) and `WARN_MEMORIES` (9,000).
 
 `FILE_TOOLS` is `("Read", "Write", "Edit", "Glob", "Grep")`; `READ_TOOLS` is
 `("Read", "Glob", "Grep")`.
+
+### Inbox (`dream_memory_store.inbox`) and store rules (`dream_memory_store.instructions`)
+
+| Name | Signature | Returns / effect |
+|---|---|---|
+| `Inbox` | `Inbox(paths: Paths, runner=None, progress=print, model: str = "sonnet", parallel: int = 3, protect: list[str] \| None = None, max_cost: float \| None = None)` | The inbox of every store under one home. `runner` defaults to `runner.run_agent`. `protect`: extra fixed files, as `--protect`. `max_cost`: one cost limit in US dollars for everything this object runs; `spent` holds what its dreams cost so far. |
+| `Inbox.plan_store` | `plan_store(slug: str) -> dict` | What `run_store` would do, as `dms inbox plan` prints it. |
+| `Inbox.run_store` | `run_store(slug: str) -> bool` | Recovers the store's stale dreams, then removals, corrections and plain notes; `False` when a dream did not complete, a note was rejected or not applied, or the cost limit left notes behind. |
+| `Inbox.fixed` | `fixed(store: dict) -> set[str]` | The store's fixed files: the paths `mounts.json` preloads from it plus `protect`. |
+| `inbox_stores` | `inbox_stores(root: Path) -> list[str]` | The inbox folder names under `root`, without those starting with `_` or `.`. |
+| `run_inboxes` | `run_inboxes(inbox: Inbox, names: list[str], plan: bool = False) -> tuple[bool, dict]` | Runs (or plans) each store; an error of one store goes to `inbox.progress` and the others still run. Returns whether all went well, and the plans. |
+| `parse_note` | `parse_note(path: Path) -> Note` | `Note(path, action, targets, reason, errors)`; `action` is `note`, `remove` or `correct`. |
+| `store_rules` | `store_rules(paths, stores, store: dict) -> StoreText \| None` | The store's `instructions/<slug>.md`, following `metadata.cloned_from`; `ValueError` above 16,000 bytes. |
+| `inbox_instructions` | `inbox_instructions(paths, store: dict) -> StoreText \| None` | The store's `instructions/<slug>.inbox.md`. |
+
+`Stores.delete_memory` takes an optional `reason`, written into the body of the change and of
+its git commit.
 
 ### Transcripts and adapters
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import os
 import re
@@ -17,6 +18,7 @@ from .audit import audit_store, conflicts
 from .dream import DreamOptions, Dreams, preloaded_paths
 from .evaluate import EvalOptions, Evaluator, evaluate_file, parse_store_map
 from . import routes as routing
+from .inbox import Inbox, inbox_stores, run_inboxes
 from .install import install, settings_path
 from .mount import (Mount, claude_permissions, commit, mount_note, payload_cwd, read_payload,
                     session_start, session_start_output)
@@ -70,6 +72,9 @@ COST_HELP = ("stop between agents once the agents' reported cost reaches this ma
              " continues it")
 PROTECT_HELP = ("memory path no dreaming agent may change, e.g. /_pinned.md (repeatable); the"
                 " paths mounts.json preloads from the store are fixed anyway")
+
+INBOX_PROTECT_HELP = PROTECT_HELP + ("; removal and correction notes that name one are"
+                                     " rejected")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -283,6 +288,23 @@ def build_parser() -> argparse.ArgumentParser:
                                     " only failed or ungraded ones")
     s.add_argument("--out", help="results file (default: DMS_HOME/eval/results-<time>.json)")
     s.add_argument("--store", help="history: only runs that included this store")
+
+    ib = sub.add_parser("inbox", help="notes dropped into DMS_HOME/inbox/<store>/: plain"
+                                      " notes, removal and correction requests"
+                        ).add_subparsers(dest="action", required=True)
+    s = ib.add_parser("plan", help="show what `inbox run` would do; imports, dreams and moves"
+                                   " nothing")
+    s.add_argument("stores", nargs="*", help="default: every store with an inbox folder")
+    s.add_argument("--protect", action="append", default=[], help=INBOX_PROTECT_HELP)
+    s = ib.add_parser("run", help="apply removals, dream corrections and notes, in place")
+    s.add_argument("stores", nargs="*", help="default: every store with an inbox folder")
+    s.add_argument("--model", default=os.environ.get("DMS_MODEL", "sonnet"))
+    s.add_argument("--parallel", type=int, default=int(os.environ.get("DMS_PARALLEL", "3")))
+    s.add_argument("--protect", action="append", default=[], help=INBOX_PROTECT_HELP)
+    s.add_argument("--max-cost", type=float, metavar="USD",
+                   help="one cost limit (US dollars, list price) for the whole inbox run: every"
+                        " store and note together; notes left when it is reached stay in the"
+                        " inbox for the next run")
 
     s = sub.add_parser("nightly", help="import new sessions and dream over them in place")
     s.add_argument("--store", required=True)
@@ -545,6 +567,18 @@ def cmd_search(args, stores: Stores):
     return out([{"path": p, "score": s} for s, p in sorted(scored, reverse=True)[:args.limit]])
 
 
+def cmd_inbox(args, paths) -> int:
+    names = args.stores or inbox_stores(paths.home / "inbox")
+    kw = {} if args.action == "plan" else {"model": args.model, "parallel": args.parallel,
+                                           "max_cost": args.max_cost}
+    box = Inbox(paths, progress=lambda m: print(m, file=sys.stderr),
+                protect=protect_paths(args.protect), **kw)
+    ok, plans = run_inboxes(box, names, plan=args.action == "plan")
+    if args.action == "plan":
+        out(plans)
+    return 0 if ok else 1
+
+
 def cmd_nightly(args, home: Path, stores: Stores, sessions: Sessions, dreams: Dreams):
     store = stores.get(args.store)
     key = args.state or store["slug"]
@@ -579,7 +613,11 @@ def cmd_nightly(args, home: Path, stores: Stores, sessions: Sessions, dreams: Dr
             print(f"{label}: {result['counts']}", file=sys.stderr)
     text_state = None
     if globs:
-        text_ids, text_state, text_report = nightly_text(sessions, globs, args.exclude_text,
+        # never DMS_HOME itself: inbox notes (dreamed by `dms inbox run`), memory files and
+        # session copies are not note files
+        own = glob.escape(str(home.resolve())) + "/*"
+        text_ids, text_state, text_report = nightly_text(sessions, globs,
+                                                         [*args.exclude_text, own],
                                                          state.get("text_files"), since)
         new += [sid for sid in text_ids if sid not in new and sid not in taken]
         print(f"text: {text_report}", file=sys.stderr)
@@ -784,6 +822,8 @@ def main(argv=None) -> int:
             return 1 if any(c.status == "fail" for c in checks) else 0
         elif args.cmd == "eval":
             cmd_eval(args, paths, stores)
+        elif args.cmd == "inbox":
+            return cmd_inbox(args, paths)
         elif args.cmd == "nightly":
             return cmd_nightly(args, paths.home, stores, sessions, Dreams(paths))
     except (StoreError, KeyError, ValueError) as exc:

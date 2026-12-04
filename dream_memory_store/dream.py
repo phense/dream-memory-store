@@ -21,6 +21,9 @@ Differences, all local:
   default).
 - The copied inputs are deleted when the dream ends, unless ``keep_inputs`` is set;
   ``prune_records`` removes old snapshots and inputs.
+- Standing store rules: a file ``DMS_HOME/instructions/<slug>.md`` reaches the analyzers and
+  the organizer of every dream of that store as ``<store_rules>``, ahead of the run's own
+  instructions (see :mod:`dream_memory_store.instructions`).
 - More than 100 sessions become a chain of dreams (``create_chain``/``run_chain``): the first
   batch is an ordinary dream, every later one dreams in place into the store it writes.
 - Fixed files: the files the mounts preload into every session (``store:access:/_pinned.md``
@@ -55,6 +58,7 @@ from . import audit, ids
 from .config import Paths
 from .db import connect, row
 from .gitrepo import git_available
+from .instructions import rules_block, store_rules
 from .runner import AgentResult, extract_json_object, run_agent
 from .sessions import Sessions
 from .store import StoreError, Stores
@@ -355,20 +359,33 @@ class Dreams:
                                    " order by created_at").fetchall()
         return [self.get(r["id"]) for r in rows if not alive(r["pid"])]
 
-    def recover_stale(self, store: str | None = None, alive=pid_alive) -> list[dict]:
-        """Cancel every stale dream (see ``stale``). Those that write ``store`` (its output
-        store, or its input store when it had none yet) are also resumed: the result lists
-        ``{"dream", "store", "resumed"}`` with the new pending dream's id, or ``None``."""
+    def recover_stale(self, store: str | None = None, alive=pid_alive,
+                      only_store: bool = False, resume=None) -> list[dict]:
+        """Cancel every stale dream (see ``stale``), or with ``only_store`` only those that
+        write ``store``. Those that write ``store`` (its output store, or its input store when
+        it had none yet) are also resumed: the result lists ``{"dream", "store", "resumed"}``
+        with the new pending dream's id, or ``None``. ``resume``, a function of the stale
+        dream, can hold one back: it is canceled, not resumed, and its entry gets
+        ``"held": True``."""
         target = self.stores.get(store)["id"] if store else None
         out = []
         for dream in self.stale(alive):
-            self.cancel(dream["id"])
             writes = next((o["memory_store_id"] for o in dream["outputs"] or []
                            if o.get("type") == "memory_store"), None) or next(
                 i["memory_store_id"] for i in dream["inputs"] if i["type"] == "memory_store")
+            if only_store and writes != target:
+                continue
+            self.cancel(dream["id"])
             resumed = None
+            if target and writes == target and resume is not None and not resume(dream):
+                out.append({"dream": dream["id"], "store": writes, "resumed": None,
+                            "held": True})
+                continue
             if target and writes == target:
-                resumed = self.resume(dream["id"])["id"]
+                try:
+                    resumed = self.resume(dream["id"])["id"]
+                except ValueError:  # nothing left to do, e.g. an inbox correction dream
+                    resumed = None
             out.append({"dream": dream["id"], "store": writes, "resumed": resumed})
         return out
 
@@ -440,7 +457,9 @@ class Dreams:
         It takes the sessions of ``dream_id`` that no dream has analyzed into its output store
         yet, with the same model, instructions and options, and writes in place into that
         output store. With nothing left it is an organize-only dream, so the store still gets
-        its final organizer pass. ``options.resumed_from`` names ``dream_id``."""
+        its final organizer pass; a dream that had no such pass (``final_organize`` off, as an
+        inbox correction dream) has nothing left to resume and raises ``ValueError``.
+        ``options.resumed_from`` names ``dream_id``."""
         dream = self.get(dream_id)
         if dream["status"] not in ("failed", "canceled"):
             hint = " (cancel a dream whose process is gone first)" if dream["status"] == \
@@ -462,6 +481,9 @@ class Dreams:
                           if i["type"] == "memory_store")
         done = self.analyzed_sessions(target) if outputs else set()
         remaining = [s for s in session_ids if s not in done]
+        if not remaining and not opts.final_organize:
+            raise ValueError(f"dream {dream_id} has nothing left to resume: its sessions are"
+                             " analyzed and it runs no organizer pass")
         return self.create(target, remaining, model=dream["model"],
                            instructions=dream["instructions"], options=opts,
                            organize_only=not remaining)
@@ -569,13 +591,18 @@ class Dreams:
                 target.chmod(0o400)
                 input_paths.append(target.resolve())
             inputs_dir.chmod(0o500)
+            rules = store_rules(self.paths, self.stores, source)
+            if rules is not None:
+                report["store_rules"] = rules.record()
             analyzer_system = fill(prompt("analyzer_system"), mem_dir=str(mem_dir),
-                                   run_preferences=analyzer_preferences(dream["instructions"]))
+                                   run_preferences=rules_block(rules)
+                                   + analyzer_preferences(dream["instructions"]))
             analyzer_system = analyzer_system.replace("/mnt/session/uploads/",
                                                       f"{inputs_dir.resolve()}/")
             deny = [mem_dir / p.lstrip("/") for p in sorted(fixed)]
             organizer_system = fill(prompt("organizer_system"), mem_dir=str(mem_dir),
-                                    run_preferences=organizer_preferences(dream["instructions"]))
+                                    run_preferences=rules_block(rules)
+                                    + organizer_preferences(dream["instructions"]))
             pending_pages: set[str] = set()
             groups = [input_paths[i:i + opts.group_size]
                       for i in range(0, len(input_paths), opts.group_size)]

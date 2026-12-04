@@ -9,7 +9,7 @@ version: 0.1.0
 depends_on: [C-040]
 assets: [A-002]
 last_reviewed: unreviewed
-summary: Start, follow, review and clean up a dream; resume a failed one; steer it with instructions; size it for many sessions; dream in place and undo it; prune old dream records; run it every night from cron; and measure with dms eval whether the memory answers better.
+summary: Start, follow, review and clean up a dream; resume a failed one; steer it with instructions and standing store rules; feed a store through its inbox, including removal and correction notes; size it for many sessions; dream in place and undo it; prune old dream records; run it every night from cron; and measure with dms eval whether the memory answers better.
 ---
 
 # Running dreams
@@ -255,6 +255,33 @@ instructions work for focus areas and conventions across the store, not for edit
 particular lines. To change one memory, use `dms memory update`; see the
 [CLI reference](13-reference-cli.md).
 
+### Standing rules for one store
+
+Some rules belong to the store, not to a run: a store that every project reads may need to
+leave out private values, whoever starts the dream. Put them in
+`<DMS_HOME>/instructions/<store slug>.md`:
+
+```bash
+mkdir -p "$DMS_HOME/instructions"
+cat > "$DMS_HOME/instructions/team-wiki.md" <<'TXT'
+Never record customer names, e-mail addresses or amounts of money; keep the process.
+TXT
+```
+
+Every dream of that store then passes the text to the analyzers and the organizer as
+`<store_rules>`, ahead of the run's `--instructions`, and the prompt says the rules take
+precedence and that values breaking them are to be removed from existing files. That holds
+for `dms dream create`, `dms dream organize`, `dms nightly` and `dms inbox run`, and for the
+dream of a clone, which follows `metadata.cloned_from` to the source store's file. The
+dream's report names the file and its SHA-256 under `store_rules`. The file lies outside the
+store, so the dreaming agents cannot change it. Without the file the prompts are unchanged.
+A file larger than 16,000 bytes fails the dream instead of being cut.
+
+The rules do not change [fixed files](13-reference-cli.md#fixed-files): the paths that
+`mounts.json` preloads and the `--protect` paths. The prompt tells the agents to leave those
+files unchanged even when they break the rules, because the dream would write any change back.
+Clean a fixed file by hand, for example with `dms memory update`.
+
 ## Size a dream for many sessions
 
 These options of `dms dream create` change how the work is split:
@@ -446,7 +473,8 @@ dms nightly --store team-wiki --source claude-code,codex --project my-app
 - **Notes.** A source `text:<glob>` adds note files, for example
   `--source 'claude-code,codex,text:~/notes/**/*.md' --exclude-text MEMORY.md`. Each file is
   one session; a file is dreamed over again whenever its content changes. The first night
-  takes only the files changed in its window. Details:
+  takes only the files changed in its window. Files under `<DMS_HOME>` are never taken, even
+  when the glob covers them: inbox notes belong to `dms inbox run`. Details:
   [Notes in the nightly run](13-reference-cli.md#notes-in-the-nightly-run).
 - **Two runs into one store.** To add Antigravity sessions to a store that is fed by a
   project filter, give it a second run without `--project` and with its own `--state`, so
@@ -471,7 +499,8 @@ dms nightly --store team-wiki --source claude-code,codex --project my-app
 - **Dreams that died.** A dream whose process was killed (a closed terminal, a reboot) stays
   `running` in the records. Before it imports anything, `dms nightly` cancels such dreams and
   resumes those of its store, so their sessions are not lost; the output lists them under
-  `recovered`. `--no-recover` turns this off.
+  `recovered`. A dream that had no organizer pass and nothing left to analyze, such as an
+  inbox correction dream, is only canceled. `--no-recover` turns this off.
 - **Cost.** `--max-cost 20` stops the night once its dreams have used 20 US dollars at list
   price. The dream that reaches the limit ends `failed` with `cost_limit`, and the next night
   continues where it stopped.
@@ -490,6 +519,111 @@ To share the store with other machines, add `&& /full/path/to/.venv/bin/dms stor
 team-wiki` to the same line: the push then runs only after a night whose dreams all
 completed. The other machines pull a read-only copy; see
 [Share a store with other machines](07-history-and-recovery.md#share-a-store-with-other-machines).
+
+## Feed a store through its inbox
+
+Automation and other agents can hand a store notes without a session: they drop one Markdown
+file per item into `<DMS_HOME>/inbox/<store slug>/`, and `dms inbox run` takes them in. Run
+`dms inbox plan` first to see what would happen; it imports, dreams and moves nothing.
+
+```bash
+dms inbox plan team-wiki     # JSON: each note, its action and status
+dms inbox run team-wiki      # or without a store name: every inbox folder
+dms inbox run --max-cost 5 --protect /team/policy.md   # one budget, extra fixed files
+```
+
+`--max-cost USD` is one cost limit for the whole run, every store and note together. Notes
+left when it is reached stay in the inbox for the next run, which then exits with status 1.
+`--protect PATH` works as in `dms nightly`: the inbox's dreams keep that file fixed, and
+removal and correction notes that name it are rejected. Before it reads a store's notes, the
+run cancels that store's stale dreams (left `running` by a run that was killed) and runs what
+is left of them, so their notes are not dreamed a second time.
+
+A note's frontmatter decides what happens to it:
+
+| Note | What `dms inbox run` does |
+|---|---|
+| No frontmatter, or no `action` (`action: note` also works) | Imports it as a `text` session and dreams it into the store in place, with a built-in inbox instruction plus the store's own `<DMS_HOME>/instructions/<slug>.inbox.md`. |
+| `action: remove`, `targets`, `reason` | Deletes the target memory files without a model. Their lines in `_index.md` files go too; links left in other files are listed as `dangling_links`. |
+| `action: correct`, `targets`, `reason`, and a body saying what to change | Dreams each correction note on its own: one in-place dream per note, with an instruction that limits the agent to the note's target files, and no organizer pass. Files that note's dream changed outside the note's own targets and `_index.md` are listed as `out_of_scope` in the note's result. |
+
+A removal request looks like this; targets may be written as `page`, `page.md`,
+`/group/page.md` or `[[group/page]]`, inline as here or as a `- item` list:
+
+```markdown
+---
+action: remove
+targets: [old-deploy-notes, /ops/legacy-vpn.md]
+reason: replaced by the 2026-12 runbook
+---
+Optional text for the record.
+```
+
+Before a removal the store's history is tagged `pre-inbox/<time>-<note>`, and each deletion
+commit carries the reason. The note's `<note>.result.json` lists the commands that bring a
+file back in `undo_steps` (and joined with `&&` in `undo`). No dream may be running on the
+store while you follow them.
+
+1. Lift the write protection, because git has to replace files in the store directory. Skip
+   this step if the store is not protected (`undo_steps` then leaves it out):
+
+   ```bash
+   dms store protect team-wiki --writable
+   ```
+
+2. Restore the file from the tag; `<file>` is its path inside the store, such as
+   `ops/legacy-vpn.md`:
+
+   ```bash
+   dms git team-wiki -- checkout pre-inbox/<time>-<note> -- <file>
+   ```
+
+3. Record it as a version:
+
+   ```bash
+   dms store sync team-wiki
+   ```
+
+4. If you lifted the protection in step 1, set it again:
+
+   ```bash
+   dms store protect team-wiki
+   ```
+
+`dms memory get team-wiki --path /<file>` prints the file again. Its old line in `_index.md`
+is not restored; add it back by hand or let the next dream's organizer do it.
+
+Handled notes move to `done/<YYYY-MM>/`; a removal or correction leaves
+`<note>.result.json` next to it and a line in `<DMS_HOME>/records/inbox-actions.jsonl`.
+A note name can be used again. Once a note is filed, its name is free: the next note under
+that name is a new note and gets its own dream, even when it is an identical copy with the
+same modification time (as `cp -p` or `rsync -t` leave it). If `done/<YYYY-MM>/` or
+`rejected/` already holds that name, the note is filed as `<note>-2.md` (then `-3`, …) with
+its result next to it, and the result's `filed_as` names the file; nothing filed earlier is
+overwritten. Only a note that was dreamed but not yet moved, because a run stopped in between,
+is moved without a second dream; its result names the earlier dream.
+
+A note with invalid frontmatter, a special file (`_index.md`, `_pinned.md`, …) or a target
+the store never had moves to `rejected/` with the reason and changes nothing; the run then
+exits with status 1. A removal or correction note whose target is a
+[fixed file](13-reference-cli.md#fixed-files) (a path that `mounts.json` preloads from the
+store, or a `--protect` path) is rejected the same way: change such a file by hand. A
+correction or plain note whose dream fails stays in the inbox for the next run. Files whose
+names start with `_` or `.` are not read as notes.
+
+The `status` in a correction's result says how far it can be trusted:
+
+| Status | Meaning |
+|---|---|
+| `applied` | The note's dream completed and changed at least one of its targets. |
+| `not_applied` | The dream changed none of the targets, or wrote a target back as a fixed file (`restored`). The note is filed and the run exits with status 1; send a new note or edit the file by hand. |
+| `applied_unverified` | The note's dream is from an earlier run that was stopped and did not complete. Later dreams may have changed the store since, so no `changed` list is given; check with `dms git <store> -- diff <restore_point>`. Also when the dream changed none of the targets but continued a stopped dream of the note, which may have made the change already: `earlier_dreams` names those dreams and `restore_point` is the first one's. |
+
+Removals and corrections can be switched off without touching the notes: set
+`DMS_INBOX_ACTIONS_DISABLED=1`, or create the file `<DMS_HOME>/inbox/.actions-disabled`.
+Such notes then stay in the inbox untouched; plain notes still go in. A stale correction dream
+of a stopped run is then only canceled, not resumed; its note is dreamed anew once the switch is
+off.
 
 ## Measure whether the memory improves
 
