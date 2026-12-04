@@ -458,8 +458,10 @@ standard error.
   mount fewer stores.
 - A `JSONDecodeError` or a message naming `mounts.json`: fix the file; `dms doctor` shows the
   same error in its `routes` line.
-- Codex runs no hooks: start `codex` once in a terminal and trust the hooks when it asks.
-  `dms install --codex` reminds you of this in `next` whenever it changes the file.
+- Codex runs no hooks: `dms doctor` names untrusted ones in its `codex hooks` line. Run the
+  install again with `--trust` (`dms install --codex --routes --trust`), or start `codex` once
+  in a terminal and approve the hooks when it asks. `dms install --codex` reminds you in
+  `next` whenever it changes the file.
 
 **Confirm it is resolved.** A new session names `team-wiki` and its path when asked.
 

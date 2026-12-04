@@ -415,7 +415,11 @@ The original transcripts stay in `<DMS_HOME>/sessions/`.
 `dms dream organize --store team-wiki` runs only the final organizer pass over the store, in
 place, and records it as a dream like any other (git commit, tag `dream/<id>`). Use it after
 changing instructions, or to give an index that has grown past 20 KB its levels without
-waiting for new sessions. `--instructions`, `--model` and `--detach` work as in
+waiting for new sessions. The organizer merges the duplicates it notices in that one pass;
+on a store of a few hundred files it reaches only part of them, so it does not replace a
+de-duplication by hand or a dream with instructions that ask for one. Open contradictions
+stay as `CONFLICT` lines; `dms conflicts team-wiki` lists them with file and line.
+`--instructions`, `--model` and `--detach` work as in
 `dms dream create`. It always waits for the result unless you pass `--detach`; there is no
 `--wait` option. This command has no counterpart in the Dreams API, which always takes
 sessions.

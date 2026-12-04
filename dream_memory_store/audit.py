@@ -10,6 +10,8 @@ A dream writes text distilled from untrusted transcripts, so after every dream (
   by file name (as Obsidian resolves them). Links inside code are ignored.
 - **contacts**: how many distinct e-mail addresses and phone numbers the store holds; a
   number to watch, not a finding.
+- **conflicts**: lines the organizer marked ``CONFLICT`` because two sources disagree and
+  it could not tell which is right; ``conflicts`` lists them for a person to settle.
 - **protected**: files that must exist (the preloaded files of the mounts); a missing one
   is reported.
 
@@ -42,6 +44,7 @@ PLACEHOLDER = re.compile(
 PURE_WORD = re.compile(r"^[A-Za-zÄÖÜäöüß_-]+[.:]?$")
 WORDS = re.compile(r"^[A-Za-z]+\d*[a-z]*(?:[-_][A-Za-z][a-z]+)+[.:]?$")  # "Argon2id-Hash"
 
+CONFLICT = re.compile(r"\bCONFLICT\b")
 LINK = re.compile(r"\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]")
 INLINE_CODE = re.compile(r"`[^`\n]*`")
 EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
@@ -95,6 +98,24 @@ def link_ok(target: str, paths: set[str], names: set[str]) -> bool:
     return t in paths or t.rsplit("/", 1)[-1] in names or t.removesuffix(".md") in paths
 
 
+def conflicts(mount: str | Path) -> list[dict]:
+    """Every line outside code that contains ``CONFLICT``: ``{"path", "line", "text"}``,
+    in path order, the text cut to 500 characters."""
+    mount = Path(mount)
+    found = []
+    for file in sorted(mount.rglob("*.md")) if mount.exists() else []:
+        if ".git" in file.relative_to(mount).parts:
+            continue
+        rel = "/" + file.relative_to(mount).as_posix()
+        text = file.read_text(encoding="utf-8", errors="replace")
+        lines = text.splitlines()
+        for number, line in _lines_outside_code(text):
+            if CONFLICT.search(line):
+                found.append({"path": rel, "line": number,
+                              "text": lines[number - 1].strip()[:500]})
+    return found
+
+
 def audit_store(mount: str | Path, protected: list[str] | tuple = ()) -> dict:
     """Audit every Markdown file under ``mount``; see the module docstring."""
     mount = Path(mount)
@@ -117,11 +138,13 @@ def audit_store(mount: str | Path, protected: list[str] | tuple = ()) -> dict:
                 if not link_ok(target, paths, names):
                     dead.append({"path": rel, "line": number, "target": target.strip()})
     missing = [p for p in protected if not (mount / p.lstrip("/")).is_file()]
+    open_conflicts = len(conflicts(mount))
     return {
         "files": files,
         "secrets_count": len(secrets), "secrets": secrets[:MAX_LISTED],
         "dead_links_count": len(dead), "dead_links": dead[:MAX_LISTED],
         "contacts": {"emails": len(emails), "phones": len(phones)},
+        "conflicts_count": open_conflicts,
         "protected_missing": missing,
     }
 
@@ -143,7 +166,7 @@ def diff(before: dict | None, after: dict) -> dict:
     return after
 
 
-def summary(result: dict) -> str:
+def summary(result: dict, slug: str = "<store>") -> str:
     """One line for ``dms doctor``."""
     parts = []
     if result["secrets_count"]:
@@ -158,4 +181,6 @@ def summary(result: dict) -> str:
         parts.append("missing fixed file(s): " + ", ".join(result["protected_missing"]))
     c = result["contacts"]
     parts.append(f"{c['emails']} e-mail address(es), {c['phones']} phone number(s)")
+    if result.get("conflicts_count"):
+        parts.append(f"{result['conflicts_count']} open CONFLICT line(s) (dms conflicts {slug})")
     return "; ".join(parts)

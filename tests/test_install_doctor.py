@@ -181,6 +181,7 @@ def run(home, **kw):
     kw.setdefault("claude", fake_claude())
     kw.setdefault("find_claude", lambda: "/usr/bin/claude")
     kw.setdefault("env", {})
+    kw.setdefault("codex_hooks", Path("/nonexistent/codex/hooks.json"))
     return by_name(doctor.run_checks(home, Stores(home), **kw))
 
 

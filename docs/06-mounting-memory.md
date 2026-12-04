@@ -336,9 +336,10 @@ same `additionalContext` output, so the mount note reaches every Codex session t
    or with fixed stores, `dms install --codex --store team-wiki:read_only`. The `SessionStart`
    hook runs `dms hook session-start --client codex`, and for `read_write` mounts a `Stop`
    hook runs `dms hook commit --client codex`.
-2. Start `codex` once in a terminal and trust the new hooks when it asks. Codex runs only
-   hooks it has trusted; an untrusted hook is skipped without a message in non-interactive
-   runs.
+2. Trust the new hooks: add `--trust` to the install command, or start `codex` once in a
+   terminal and approve them when it asks. Codex runs only hooks it has trusted; an
+   untrusted hook is skipped without a message in non-interactive runs. `dms doctor` shows
+   the state in its `codex hooks` line.
 3. Protect every store that is meant to be read-only, because Codex has no deny rules:
 
    ```bash
