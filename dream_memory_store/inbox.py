@@ -15,7 +15,10 @@ A note is one Markdown file. Optional frontmatter decides what happens to it:
   that limits the agent to the named files, and without the final organizer pass. Afterwards
   the files that note's dream changed are compared with that note's targets; anything else is
   reported as ``out_of_scope``. A correction whose dream changed none of its targets, or wrote
-  a target back as a fixed file, is recorded ``not_applied`` and the run fails.
+  a target back as a fixed file, is recorded ``not_applied`` and the run fails. When the
+  note's dream is from an earlier run and did not complete (a killed run whose stale dream was
+  canceled), later dreams may have written the store since: the note is recorded
+  ``applied_unverified`` with the dream's restore point, without a diff.
 
 Handled notes move to ``done/<YYYY-MM>/``; an action note gets ``<note>.result.json`` next to it
 and a line in ``DMS_HOME/records/inbox-actions.jsonl``. A note name may be used again: a note
@@ -490,7 +493,18 @@ class Inbox:
             record.update(status="not_applied", restored=restored)
             self.progress(f"{store['slug']}: {note.path.name}: NOT APPLIED: the dream wrote"
                           f" back the fixed file(s) {', '.join(restored)}; edit them by hand")
-        if dream and start.get("type") == "git_tag":
+        this_run = any(d["id"] == (dream or {}).get("id") for d in finished)
+        if dream and dream["status"] != "completed" and not this_run:
+            # an earlier run's dream that did not complete (e.g. canceled by stale-dream
+            # recovery): later dreams wrote the store since, so a diff to HEAD would blame them
+            record["restore_point"] = start.get("tag")
+            if record["status"] == "applied":
+                record["status"] = "applied_unverified"
+                self.progress(f"{store['slug']}: {note.path.name}: applied_unverified: dream"
+                              f" {dream['id']} did not complete; its changes cannot be told"
+                              f" apart from later dreams (check with dms git {store['slug']}"
+                              f" -- diff {start.get('tag')})")
+        elif dream and start.get("type") == "git_tag":
             end = f"dream/{dream['id']}" if dream["status"] == "completed" else "HEAD"
             proc = self.stores.repo(store).git("diff", "--name-only", start["tag"], end,
                                                check=False)

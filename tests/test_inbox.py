@@ -599,3 +599,38 @@ def test_a_killed_plain_note_run_is_recovered_not_dreamed_twice(home, world, mon
     # the stale dream of another store is left for that store's own run
     assert Dreams(home).get(theirs["id"])["status"] == "running"
     assert [d["id"] for d in Dreams(home).stale()] == [theirs["id"]]
+
+
+def test_a_killed_correction_is_filed_unverified_without_organizer(home, world, monkeypatch):
+    stores, store, box = world
+    note(box, "fix.md", "---\naction: correct\ntargets: [money]\nreason: privacy\n---\nx\n")
+    stale = kill_run(home, monkeypatch, "_sweep_stubs", Runner())
+    # an unrelated later dream changes the store before the inbox runs again
+    f = home.home / "later.md"
+    f.write_text("later session")
+    sid = Sessions(home).import_source("text", [str(f)])["sessions"][0]
+    later = Dreams(home, runner=Runner())
+    Dreams(home)._set(stale, status="canceled", pid=None)  # as nightly's recovery leaves it
+    d = later.create(store["id"], [sid], options=DreamOptions(in_place=True))
+    assert later.run(d["id"], progress=lambda m: None)["status"] == "completed"
+    messages = []
+    runner = Runner()
+    assert Inbox(home, runner=runner, progress=messages.append).run_store("general")
+    assert runner.calls == []
+    result = json.loads(next((box / "done").rglob("fix.md.result.json")).read_text())
+    assert result["status"] == "applied_unverified" and result["dream"] == stale
+    assert result["restore_point"] == f"pre-dream/{stale}" and result["changed"] is None
+    assert any("applied_unverified" in m or "did not complete" in m for m in messages)
+
+
+def test_a_killed_correction_run_is_not_resumed_by_the_next_inbox_run(home, world,
+                                                                     monkeypatch):
+    _, _, box = world
+    note(box, "fix.md", "---\naction: correct\ntargets: [money]\nreason: privacy\n---\nx\n")
+    stale = kill_run(home, monkeypatch, "_sweep_stubs", Runner())
+    runner = Runner()
+    assert Inbox(home, runner=runner, progress=lambda m: None).run_store("general")
+    assert runner.calls == [] and Dreams(home).get(stale)["status"] == "canceled"
+    assert len(Dreams(home).list()) == 1
+    result = json.loads(next((box / "done").rglob("fix.md.result.json")).read_text())
+    assert result["status"] == "applied_unverified"
