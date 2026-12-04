@@ -705,3 +705,20 @@ def test_store_rules_leave_fixed_files_alone(home, world):
     for system in runner.analyzer_systems() + runner.organizer_systems():
         assert "NO-MONEY-VALUES" in system
         assert "Files named as fixed are excluded" in system
+
+
+# --- one store's error does not stop the others ---------------------------------------------
+
+def test_cli_inbox_goes_on_after_an_unknown_inbox_folder(home, world, monkeypatch, capsys):
+    _, _, box = world
+    (home.home / "inbox" / "aaa-old").mkdir()
+    note(box, "typo.md", "---\naction: remove\ntargets: [nope]\nreason: r\n---\n")
+    monkeypatch.setattr(inbox_mod, "run_agent", Runner())
+    base = ["--home", str(home.home), "inbox"]
+    assert cli_main(base + ["plan"]) == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["general"]["notes"][0]["status"] == "rejected"
+    assert "aaa-old" in captured.err
+    assert cli_main(base + ["run", "nosuch", "general"]) == 1
+    assert "nosuch" in capsys.readouterr().err
+    assert (box / "rejected" / "typo.md").exists()

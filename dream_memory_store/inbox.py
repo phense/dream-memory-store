@@ -653,10 +653,35 @@ class Inbox:
             log.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def inbox_stores(root: Path) -> list[str]:
+    """The names of the inbox folders under ``root`` (store slugs), sorted."""
+    if not root.is_dir():
+        return []
+    return sorted(d.name for d in root.iterdir() if d.is_dir() and d.name[0] not in "_.")
+
+
+def run_inboxes(inbox: Inbox, names: list[str], plan: bool = False) -> tuple[bool, dict]:
+    """Run (or with ``plan``, plan) the inbox of each named store. An error of one store (an
+    inbox folder that names no store, an archived store) is reported through
+    ``inbox.progress`` and the others still run. Returns whether all went well, and the
+    plans by store name."""
+    ok, plans = True, {}
+    for name in names:
+        try:
+            if plan:
+                plans[name] = inbox.plan_store(name)
+            else:
+                ok = inbox.run_store(name) and ok
+        except (StoreError, ValueError) as exc:
+            inbox.progress(f"{name}: {type(exc).__name__}: {exc}")
+            ok = False
+    return ok, plans
+
+
 def main(argv: list[str], paths: Paths | None = None) -> int:
     """``[--dry-run] [--max-cost USD] [--protect PATH ...] [store ...]``: run (or plan) every
-    store that has an inbox folder, or the named ones. Exit status 1 when a dream did not
-    complete or a note was rejected."""
+    store that has an inbox folder, or the named ones that have one. Exit status 1 when a
+    dream did not complete, a note was rejected or a store failed."""
     import argparse
     parser = argparse.ArgumentParser(prog="python -m dream_memory_store.inbox")
     parser.add_argument("stores", nargs="*")
@@ -664,25 +689,13 @@ def main(argv: list[str], paths: Paths | None = None) -> int:
     parser.add_argument("--max-cost", type=float, metavar="USD")
     parser.add_argument("--protect", action="append", default=[], metavar="PATH")
     args = parser.parse_args(argv)
-    dry_run, names = args.dry_run, args.stores
     p = paths or get_paths()
     root = p.home / "inbox"
-    if not names and root.is_dir():
-        names = sorted(d.name for d in root.iterdir() if d.is_dir() and d.name[0] not in "_.")
+    # a named store without an inbox folder has nothing to do
+    names = [n for n in args.stores or inbox_stores(root) if (root / n).is_dir()]
     inbox = Inbox(p, protect=args.protect, max_cost=args.max_cost)
-    ok, plans = True, {}
-    for name in names:
-        if not (root / name).is_dir():
-            continue
-        try:
-            if dry_run:
-                plans[name] = inbox.plan_store(name)
-            else:
-                ok = inbox.run_store(name) and ok
-        except (StoreError, ValueError) as exc:
-            print(f"{name}: {type(exc).__name__}: {exc}")
-            ok = False
-    if dry_run:
+    ok, plans = run_inboxes(inbox, names, plan=args.dry_run)
+    if args.dry_run:
         print(json.dumps(plans, indent=1, ensure_ascii=False))
     return 0 if ok else 1
 

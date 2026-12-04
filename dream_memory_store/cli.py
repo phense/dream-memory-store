@@ -18,7 +18,7 @@ from .audit import audit_store, conflicts
 from .dream import DreamOptions, Dreams, preloaded_paths
 from .evaluate import EvalOptions, Evaluator, evaluate_file, parse_store_map
 from . import routes as routing
-from .inbox import Inbox
+from .inbox import Inbox, inbox_stores, run_inboxes
 from .install import install, settings_path
 from .mount import (Mount, claude_permissions, commit, mount_note, payload_cwd, read_payload,
                     session_start, session_start_output)
@@ -568,21 +568,14 @@ def cmd_search(args, stores: Stores):
 
 
 def cmd_inbox(args, paths) -> int:
-    root = paths.home / "inbox"
-    names = args.stores or (sorted(d.name for d in root.iterdir()
-                                   if d.is_dir() and d.name[0] not in "_.")
-                            if root.is_dir() else [])
+    names = args.stores or inbox_stores(paths.home / "inbox")
+    kw = {} if args.action == "plan" else {"model": args.model, "parallel": args.parallel,
+                                           "max_cost": args.max_cost}
+    box = Inbox(paths, progress=lambda m: print(m, file=sys.stderr),
+                protect=protect_paths(args.protect), **kw)
+    ok, plans = run_inboxes(box, names, plan=args.action == "plan")
     if args.action == "plan":
-        box = Inbox(paths, progress=lambda m: print(m, file=sys.stderr),
-                    protect=protect_paths(args.protect))
-        out({name: box.plan_store(name) for name in names})
-        return 0
-    box = Inbox(paths, progress=lambda m: print(m, file=sys.stderr), model=args.model,
-                parallel=args.parallel, protect=protect_paths(args.protect),
-                max_cost=args.max_cost)
-    ok = True
-    for name in names:
-        ok = box.run_store(name) and ok
+        out(plans)
     return 0 if ok else 1
 
 
