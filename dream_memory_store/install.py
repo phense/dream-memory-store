@@ -312,8 +312,9 @@ def install(paths: Paths, stores: Stores, mounts: list[Mount], *, target: str, s
         if rules is not None:
             result["permissions"] = rules["permissions"]
         if target == "codex" and changed:
-            result["next"] = ("start codex once interactively and trust the new hooks;"
-                              " untrusted hooks do not run")
+            result["next"] = ("trust the new hooks: `dms install --codex --trust` (same"
+                              " options), or start codex once interactively; untrusted"
+                              " hooks do not run")
     if dry_run:
         result["would_write"] = after
     if warnings:

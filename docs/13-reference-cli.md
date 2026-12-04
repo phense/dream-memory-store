@@ -158,7 +158,7 @@ Dreams.
 | | `--keep-inputs` | off | Keep the read-only copies of the transcripts in `records/<dream>/inputs/` after the dream ends. Without it they are deleted at the end, whatever the status. |
 | | `--protect PATH` | none | A memory path no agent may change, for example `/_pinned.md`; repeatable. The paths that `mounts.json` preloads from the input store (`store:access:/path`) are fixed without it. See [Fixed files](#fixed-files). |
 | | `--max-cost USD` | none | Cost limit in US dollars at list price (`usage.cost_usd_list_price`). Checked before each analyzer and before the organizer: once reached, no new agent starts, agents already running finish, and the dream ends `failed` with `error.type` `cost_limit`; `dms dream resume` continues it. A chain shares one limit. |
-| `dms dream organize` | `--store STORE` (required), `--model`, `--instructions`, `--protect`, `--max-cost`, `--detach` | `--model`: `$DMS_MODEL`, else `sonnet` | Creates and runs an organize-only dream: no sessions, in place, only the final organizer pass. Exit code 1 unless it completes. |
+| `dms dream organize` | `--store STORE` (required), `--model`, `--instructions`, `--protect`, `--max-cost`, `--detach` | `--model`: `$DMS_MODEL`, else `sonnet` | Creates and runs an organize-only dream: no sessions, in place, only the final organizer pass. Exit code 1 unless it completes. The organizer fixes frontmatter, links and `_index.md` and merges the duplicates it notices in that one pass; on a large store that is no thorough de-duplication. |
 | `dms dream run <dream>` | | | Runs a `pending` dream in the foreground and prints the finished dream. |
 | `dms dream run-chain <dream> [<dream> ...]` | `--max-cost USD` | none | One cost limit for all dreams the call runs: each gets what is left of it (or its own limit, if lower). Runs the given dreams one after another in the foreground: `pending` ones run, `completed` ones are skipped, and the first that ends otherwise (or is already `failed` or `canceled`) stops the chain; the dreams after it stay `pending`. Prints `{"dreams": [...]}` with every given dream, plus `next` after a stop (see below). Exit code 0 only if all completed, otherwise 1. |
 | `dms dream resume <dream>` | | | For a `failed` or `canceled` dream: creates a new dream over its sessions that no dream has analyzed into its output store yet, with the same model, instructions and options, in place into that output store, and `options.resumed_from` set to `<dream>`. With no session left it creates an organize-only dream. Prints the new dream. Any other status is refused (`ValueError`, exit 2). |
@@ -326,8 +326,15 @@ writes nothing.
 
 Prints `{"target", "settings", "action", "changed", "dry_run", "backup"}`; an install adds
 `hooks` (the commands) and, for Claude Code, `permissions` (the rules). A Codex install that
-changes the file, or would change it with `--dry-run`, adds `next`: start `codex` once
-interactively and trust the new hooks, because untrusted hooks do not run. A dry run adds `would_write` (the whole resulting file).
+changes the file, or would change it with `--dry-run`, adds `next`: trust the new hooks,
+because untrusted hooks do not run. With `--trust` (Codex only, not with `--uninstall`) the
+install then asks `codex app-server` (`hooks/list`) for the hooks dms wrote and records the
+current hash of each untrusted or modified one as trusted (`config/batchWrite`), as the Codex
+app does when you approve a hook; other hooks are left alone. The result gains
+`trust: {"trusted": [keys], "hooks": [{"key", "eventName", "command", "trustStatus",
+"currentHash"}]}`, or `trust: {"error"}` when Codex could not be asked, and `next` is dropped
+once every dms hook is trusted. `DMS_CODEX_BIN` overrides the `codex` found on `PATH`. A dry
+run skips the trust step and adds `would_write` (the whole resulting file).
 `warnings` lists `read_write` stores whose directory is protected and, for Codex and
 Antigravity, which have no deny rules, `read_only` stores whose directory is still writable;
 each warning names the `dms store protect` command that fixes it. An unknown store fails with
@@ -353,12 +360,19 @@ whose hook event is not an array, fails with `ValueError` (exit 2).
 | `store <slug>: git` | Repository present and `git status --porcelain` empty; shows HEAD. | No repository, git error, or uncommitted paths in the mount. | |
 | `store <slug>: memories` | Up to 9,000 memories. | More than 9,000. | 10,000 or more. |
 | `store <slug>: index` | `_index.md` up to 20 KB, or none yet. | Larger than 20 KB. | |
-| `store <slug>: audit` | No possible secret, no dead link, no missing preloaded file; shows the contact counts. | Any of these; shows the count and the first finding, fix: `dms store audit <slug>`. | |
+| `store <slug>: audit` | No possible secret, no dead link, no missing preloaded file; shows the contact counts and the number of open `CONFLICT` lines. | Any of these; shows the count and the first finding, fix: `dms store audit <slug>`. | |
+| `codex hooks` | Only when Codex's `hooks.json` (`$CODEX_HOME`, else `~/.codex`) holds dms hooks: `codex app-server` reports all of them trusted. | One or more `untrusted` or `modified` (Codex skips them without a message), fix: `dms install --codex --trust`; or Codex could not be asked. | |
 | `routes` | Only when `DMS_HOME/mounts.json` exists: it parses and every store it names exists; shows the number of routes and of default stores. | | The file does not parse, has the wrong shape, or names an unknown store; until it is fixed, hooks that read it mount nothing and say why. |
 | `dream <id>` | A dream recorded as `running` whose process is alive. | | A `running` dream without a live process; fix: `dms dream cancel <id> && dms dream resume <id> --wait`. `dms nightly` does this itself for its store. |
 
 Archived stores are checked too. The calls to `claude` run with the agents' environment, so
 the login check sees what a dream sees.
+
+## conflicts
+
+| Command | Options | What it does |
+|---|---|---|
+| `dms conflicts <store>` | `--count` | Lists every line outside code that contains the word `CONFLICT`: where the organizer kept two statements that cannot both be true and could not tell which is current. Prints `{"store", "slug", "count", "conflicts": [{"path", "line", "text"}]}` in path order, `text` cut to 500 characters. With `--count` only the number. Settle a conflict by editing the file: keep the right statement, note what it replaced and when. |
 
 ## search
 

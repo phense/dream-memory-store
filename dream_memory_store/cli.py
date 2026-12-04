@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import adapters, doctor
 from .config import paths as get_paths
-from .audit import audit_store
+from .audit import audit_store, conflicts
 from .dream import DreamOptions, Dreams, preloaded_paths
 from .evaluate import EvalOptions, Evaluator, evaluate_file, parse_store_map
 from . import routes as routing
@@ -147,7 +147,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     dr = sub.add_parser("dream", help="dreams").add_subparsers(dest="action", required=True)
     s = dr.add_parser("organize", help="run only the final organizer pass over a store, in"
-                                       " place (e.g. to give a large index levels)")
+                                       " place: fixes frontmatter, links and _index.md (and"
+                                       " gives a large index levels); it merges only the"
+                                       " duplicates it happens to notice in one pass, so it"
+                                       " is no thorough de-duplication of a large store")
     s.add_argument("--store", required=True)
     s.add_argument("--model", default=os.environ.get("DMS_MODEL", "sonnet"))
     s.add_argument("--instructions", default="")
@@ -245,9 +248,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dry-run", action="store_true", help="print the result, change nothing")
     s.add_argument("--uninstall", action="store_true",
                    help="remove only the entries dms wrote")
+    s.add_argument("--trust", action="store_true",
+                   help="Codex only: afterwards mark the dms hooks as trusted through"
+                        " `codex app-server`, as the Codex app does; untrusted hooks do not run")
     s = sub.add_parser("doctor", help="check the Claude CLI, login, git, disk space, stores"
                                       " and stale dreams")
     s.add_argument("--json", action="store_true", help="print the checks as JSON")
+
+    s = sub.add_parser("conflicts", help="list the CONFLICT lines the organizer left in a store"
+                                         " for a person to settle, with file and line")
+    s.add_argument("store")
+    s.add_argument("--count", action="store_true", help="print only the number")
 
     s = sub.add_parser("search", help="rank a store's files by query terms (for people;"
                                       " agents use their own grep)")
@@ -589,6 +600,16 @@ def cmd_nightly(args, home: Path, stores: Stores, sessions: Sessions, dreams: Dr
     return 0 if done else 1
 
 
+def trust_codex(project_dir: str | None) -> dict:
+    """``dms install --codex --trust``: trust the dms hooks; errors are reported, not raised,
+    because the hooks are written already."""
+    from . import codex_trust
+    try:
+        return codex_trust.trust_dms_hooks(Path(project_dir) if project_dir else None)
+    except (codex_trust.CodexError, OSError) as exc:
+        return {"error": str(exc)}
+
+
 def cmd_eval(args, paths, stores: Stores):
     if args.action == "history":
         return out(Evaluator(paths, stores).history(args.store))
@@ -669,16 +690,35 @@ def main(argv=None) -> int:
             return proc.returncode
         elif args.cmd == "search":
             cmd_search(args, stores)
+        elif args.cmd == "conflicts":
+            store = stores.get(args.store)
+            found = conflicts(store["mount_path"])
+            if args.count:
+                print(len(found))
+            else:
+                out({"store": store["id"], "slug": store["slug"], "count": len(found),
+                     "conflicts": found})
         elif args.cmd == "install":
             if args.uninstall and (args.store or args.routes):
                 raise ValueError("--uninstall takes no --store or --routes")
             if args.routes and args.store:
                 raise ValueError("give either --store or --routes")
+            if args.trust and (args.target != "codex" or args.uninstall):
+                raise ValueError("--trust works only with --codex, and not with --uninstall")
             specs = routing.load(paths.home).all_specs() if args.routes else args.store
-            out(install(paths, stores, parse_mounts(specs), target=args.target,
-                        settings=settings_path(args.scope, args.project_dir, args.settings,
-                                               args.target),
-                        uninstall=args.uninstall, dry_run=args.dry_run, routed=args.routes))
+            result = install(paths, stores, parse_mounts(specs), target=args.target,
+                             settings=settings_path(args.scope, args.project_dir,
+                                                    args.settings, args.target),
+                             uninstall=args.uninstall, dry_run=args.dry_run,
+                             routed=args.routes)
+            if args.trust and not args.dry_run:
+                result["trust"] = trust_codex(args.project_dir if args.scope == "project"
+                                              else None)
+                if not result["trust"].get("error") and not any(
+                        h["trustStatus"] in ("untrusted", "modified")
+                        for h in result["trust"]["hooks"]):
+                    result.pop("next", None)
+            out(result)
         elif args.cmd == "doctor":
             checks = doctor.run_checks(paths, stores)
             print(doctor.report(checks, as_json=args.json))

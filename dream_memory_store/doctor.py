@@ -213,7 +213,7 @@ def check_audit(stores: Stores, store: dict) -> Check:
     result = audit_store(store["mount_path"], preloaded_paths(stores.paths, stores,
                                                              store["id"]))
     bad = result["secrets_count"] or result["dead_links_count"] or result["protected_missing"]
-    return Check(f"store {slug}: audit", "warn" if bad else "ok", summary(result),
+    return Check(f"store {slug}: audit", "warn" if bad else "ok", summary(result, slug),
                  f"dms store audit {slug} (lists every finding)" if bad else "")
 
 
@@ -253,8 +253,31 @@ def check_routes(paths: Paths, stores: Stores) -> list[Check]:
                                   f" default {len(routes.default)} stores")]
 
 
+def check_codex(hooks_file: Path | None = None, status=None) -> list[Check]:
+    """Only when Codex's ``hooks.json`` holds dms hooks: are they trusted? Codex skips
+    untrusted hooks without a word, so a session would start without its stores."""
+    from . import codex_trust
+    hooks_file = hooks_file or codex_trust.codex_hooks_file()
+    if not codex_trust.has_dms_hooks(hooks_file):
+        return []
+    try:
+        hooks = (status or codex_trust.status)()
+    except (codex_trust.CodexError, OSError) as exc:
+        return [Check("codex hooks", "warn", f"could not ask codex app-server: {exc}",
+                      "check `codex --version`, or set DMS_CODEX_BIN")]
+    open_ = [h for h in hooks if h.get("trustStatus") in codex_trust.UNTRUSTED]
+    if open_:
+        names = ", ".join(f"{h['eventName']} ({h['trustStatus']})" for h in open_)
+        return [Check("codex hooks", "warn", f"{len(open_)} dms hook(s) not trusted, Codex"
+                                             f" skips them: {names}",
+                      "dms install --codex --trust (with the --store or --routes you"
+                      " installed with)")]
+    return [Check("codex hooks", "ok", f"{len(hooks)} dms hook(s) trusted")]
+
+
 def run_checks(paths: Paths, stores: Stores, *, claude=None, find_claude=None,
-               env=None, alive=pid_alive, now: float | None = None) -> list[Check]:
+               env=None, alive=pid_alive, now: float | None = None,
+               codex_hooks: Path | None = None, codex_status=None) -> list[Check]:
     """All checks in order. ``claude(args) -> (exit code, stdout)`` and ``find_claude``
     replace the CLI in tests; ``alive(pid)`` replaces the process check."""
     env = os.environ if env is None else env
@@ -267,6 +290,7 @@ def run_checks(paths: Paths, stores: Stores, *, claude=None, find_claude=None,
     for store in stores.list(include_archived=True):
         checks += check_store(stores, store)
     checks += check_routes(paths, stores)
+    checks += check_codex(codex_hooks, codex_status)
     checks += check_dreams(stores, alive)
     return checks
 
