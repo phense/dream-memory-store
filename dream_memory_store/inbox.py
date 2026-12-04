@@ -14,7 +14,8 @@ A note is one Markdown file. Optional frontmatter decides what happens to it:
   correction note is dreamed on its own, one dream per note, in place, with an instruction
   that limits the agent to the named files, and without the final organizer pass. Afterwards
   the files that note's dream changed are compared with that note's targets; anything else is
-  reported as ``out_of_scope``.
+  reported as ``out_of_scope``. A correction whose dream changed none of its targets, or wrote
+  a target back as a fixed file, is recorded ``not_applied`` and the run fails.
 
 Handled notes move to ``done/<YYYY-MM>/``; an action note gets ``<note>.result.json`` next to it
 and a line in ``DMS_HOME/records/inbox-actions.jsonl``. A note name may be used again: a note
@@ -23,8 +24,9 @@ dreamed under that name) is a new note and gets its own dream, even when its tex
 the same; only a note a stopped run dreamed but did not file is filed without a second dream. A
 name already taken in ``done/`` or ``rejected/`` is filed as ``<name>-2.md``,
 ``<name>-3.md``, ... (the record's ``filed_as``), so nothing filed earlier is overwritten. A
-note whose frontmatter is invalid or names a file the store never had moves to ``rejected/``
-with the reason, and changes nothing.
+note whose frontmatter is invalid, names a file the store never had or names a fixed file
+(one that ``mounts.json`` preloads from the store, or a ``protect`` path) moves to
+``rejected/`` with the reason, and changes nothing.
 Files whose names start with ``_`` or ``.`` are not notes (drafts, switches).
 
 Kill switch: ``DMS_INBOX_ACTIONS_DISABLED=1`` or a file ``DMS_HOME/inbox/.actions-disabled``
@@ -50,7 +52,7 @@ from pathlib import Path, PurePosixPath
 from . import adapters, ids
 from .config import Paths
 from .config import paths as get_paths
-from .dream import DreamOptions, Dreams
+from .dream import DreamOptions, Dreams, preloaded_paths
 from .instructions import inbox_instructions, store_rules
 from .runner import run_agent
 from .store import NotFound, StoreError
@@ -201,7 +203,7 @@ def link_pattern(path: str) -> str:
 
 class Inbox:
     def __init__(self, paths: Paths, runner=None, progress=print, model: str = "sonnet",
-                 parallel: int = 3):
+                 parallel: int = 3, protect: list[str] | None = None):
         self.paths = paths
         self.root = paths.home / "inbox"
         self.dreams = Dreams(paths, runner=runner if runner is not None else run_agent)
@@ -210,6 +212,7 @@ class Inbox:
         self.progress = progress
         self.model = model
         self.parallel = parallel
+        self.protect = list(protect or [])  # memory paths no dream or note may change
 
     # --- reading --------------------------------------------------------------------------
 
@@ -289,15 +292,26 @@ class Inbox:
         self.progress(f"{f.parent.name}: {f.name} reuses the name of a note dreamed before"
                       f" ({sid}); dreaming it as a new note")
 
+    def fixed(self, store: dict) -> set[str]:
+        """The store's fixed files: the paths ``mounts.json`` preloads from it and the
+        ``protect`` paths. A dream writes them back when an agent changes them."""
+        return set(self.protect) | set(preloaded_paths(self.paths, self.stores, store["id"]))
+
     def _check(self, store: dict, note: Note) -> list[str]:
-        """Errors that stop an action note: the parse errors, then targets the store does not
-        hold (a removal may name a file that is already gone, not one it never had)."""
+        """Errors that stop an action note: the parse errors, then targets that are fixed
+        files, then targets the store does not hold (a removal may name a file that is already
+        gone, not one it never had)."""
         if note.errors or note.action == "note":
             return list(note.errors)
         if store.get("archived_at"):
             return [f"store {store['slug']} is archived"]
         errors = []
+        fixed = self.fixed(store)
         for t in note.targets:
+            if t in fixed:
+                errors.append(f"target {t} is a fixed file of store {store['slug']} (preloaded"
+                              " by mounts.json or protected); edit it by hand")
+                continue
             try:
                 self.stores.retrieve(store["id"], path=t)
                 continue
@@ -397,7 +411,7 @@ class Inbox:
             opts = DreamOptions(analyzer_model=self.model, organizer_model=self.model,
                                 in_place=True, group_size=20,
                                 parallel=1 if correction else self.parallel,
-                                final_organize=not correction)
+                                final_organize=not correction, protect=list(self.protect))
             chain = self.dreams.create_chain(store["id"], todo, model=self.model,
                                              instructions=instructions, options=opts)
             finished = self.dreams.run_chain([d["id"] for d in chain], progress=self.progress,
@@ -417,6 +431,8 @@ class Inbox:
                                   f" {sid}; left in place")
                     ok = False
                     continue
+                if record["status"] == "not_applied":
+                    ok = False
             key = self._key(note.path)
             self._file_away(box, note, "done", record)
             self._release(key, sid)  # filed: the name is free for the next note
@@ -448,7 +464,14 @@ class Inbox:
         record = self._record(store, note, status="applied" if dream else "not_dreamed",
                               dream=dream and dream["id"], session=sid, changed=None,
                               out_of_scope=None)
-        start = ((dream or {}).get("report") or {}).get("restore_point") or {}
+        report = (dream or {}).get("report") or {}
+        start = report.get("restore_point") or {}
+        restored = sorted({r["path"] for r in (report.get("protected") or {}).get("restored", [])}
+                          & allowed)
+        if restored:
+            record.update(status="not_applied", restored=restored)
+            self.progress(f"{store['slug']}: {note.path.name}: NOT APPLIED: the dream wrote"
+                          f" back the fixed file(s) {', '.join(restored)}; edit them by hand")
         if dream and start.get("type") == "git_tag":
             end = f"dream/{dream['id']}" if dream["status"] == "completed" else "HEAD"
             proc = self.stores.repo(store).git("diff", "--name-only", start["tag"], end,
@@ -457,6 +480,10 @@ class Inbox:
             out = [p for p in changed
                    if p not in allowed and posixpath.basename(p) != "_index.md"]
             record.update(changed=changed, out_of_scope=out, restore_point=start["tag"])
+            if not allowed & set(changed) and record["status"] == "applied":
+                record["status"] = "not_applied"
+                self.progress(f"{store['slug']}: {note.path.name}: NOT APPLIED: the correction"
+                              " dream changed none of its targets")
             if out:
                 self.progress(f"{store['slug']}: {note.path.name}: the correction dream also"
                               f" changed {', '.join(out)} (check with dms git {store['slug']}"

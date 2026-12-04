@@ -497,3 +497,59 @@ def test_an_identical_resend_left_unfiled_by_a_stopped_run_is_not_dreamed_twice(
     assert third.calls == []
     new = json.loads(next((box / "done").rglob("fix-2.md.result.json")).read_text())
     assert new["status"] == "applied" and new["session"] == sid
+
+
+# --- fixed files ----------------------------------------------------------------------------
+
+def preload(home, *specs):
+    (home.home / "mounts.json").write_text(json.dumps({"default": list(specs)}))
+
+
+@pytest.mark.parametrize("action, target", [("remove", "keep"), ("correct", "money")])
+def test_action_notes_on_a_preloaded_file_are_rejected(home, world, action, target):
+    stores, store, box = world
+    preload(home, f"general:read_only:/{target}.md")
+    note(box, "n.md", f"---\naction: {action}\ntargets: [{target}]\nreason: r\n---\nx\n")
+    before = {p: stores.retrieve(store["id"], path=p)["content"]
+              for p in paths_of(stores, store)}
+    plan = Inbox(home, runner=Runner(), progress=lambda m: None).plan_store("general")
+    assert plan["notes"][0]["status"] == "rejected"
+    assert "fixed file" in plan["notes"][0]["errors"][0]
+    runner = Runner()
+    assert not Inbox(home, runner=runner, progress=lambda m: None).run_store("general")
+    assert runner.calls == []
+    assert {p: stores.retrieve(store["id"], path=p)["content"]
+            for p in paths_of(stores, store)} == before
+    result = json.loads((box / "rejected" / "n.md.result.json").read_text())
+    assert result["status"] == "rejected" and f"/{target}.md" in result["errors"][0]
+
+
+def test_action_notes_on_a_protect_path_are_rejected_and_dreams_get_it(home, world):
+    stores, store, box = world
+    note(box, "rm.md", "---\naction: remove\ntargets: [keep]\nreason: r\n---\n")
+    note(box, "n1.md", "fact\n")
+    inbox = Inbox(home, runner=Runner(), progress=lambda m: None, protect=["/keep.md"])
+    assert not inbox.run_store("general")
+    assert "/keep.md" in paths_of(stores, store) and (box / "rejected" / "rm.md").exists()
+    assert Dreams(home).list()[0]["options"]["protect"] == ["/keep.md"]
+
+
+def test_a_correction_that_changes_none_of_its_targets_is_not_applied(home, world):
+    _, _, box = world
+    # the fake analyzer edits /money.md whatever the note names
+    note(box, "fix.md", "---\naction: correct\ntargets: [keep]\nreason: r\n---\nx\n")
+    assert not Inbox(home, runner=Runner(), progress=lambda m: None).run_store("general")
+    result = json.loads(next((box / "done").rglob("fix.md.result.json")).read_text())
+    assert result["status"] == "not_applied" and result["changed"] == ["/money.md"]
+
+
+def test_a_correction_undone_as_a_fixed_file_is_not_applied(home, world, monkeypatch):
+    """A route added after the check: the dream restores the target, the record says so."""
+    stores, store, box = world
+    preload(home, "general:read_only:/money.md")
+    monkeypatch.setattr(inbox_mod, "preloaded_paths", lambda *a: [])
+    note(box, "fix.md", "---\naction: correct\ntargets: [money]\nreason: r\n---\nx\n")
+    assert not Inbox(home, runner=Runner(), progress=lambda m: None).run_store("general")
+    assert "SECRET-AMOUNT" in stores.retrieve(store["id"], path="/money.md")["content"]
+    result = json.loads(next((box / "done").rglob("fix.md.result.json")).read_text())
+    assert result["status"] == "not_applied" and result["restored"] == ["/money.md"]
