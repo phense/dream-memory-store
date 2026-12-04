@@ -29,6 +29,9 @@ note whose frontmatter is invalid, names a file the store never had or names a f
 ``rejected/`` with the reason, and changes nothing.
 Files whose names start with ``_`` or ``.`` are not notes (drafts, switches).
 
+Before a store's notes are read, its stale dreams (left ``running`` by a killed run) are
+canceled and what is left of them runs, so their notes are not dreamed twice.
+
 Kill switch: ``DMS_INBOX_ACTIONS_DISABLED=1`` or a file ``DMS_HOME/inbox/.actions-disabled``
 leaves remove/correct notes untouched in the inbox; plain notes still go in.
 
@@ -357,14 +360,29 @@ class Inbox:
 
     # --- running --------------------------------------------------------------------------
 
+    def _recover(self, store: dict) -> bool:
+        """Cancel the store's stale dreams (a killed run left them ``running``) and run what is
+        left of them, so their notes count as dreamed and are not dreamed a second time."""
+        recovered = self.dreams.recover_stale(store["id"], only_store=True)
+        for r in recovered:
+            self.progress(f"{store['slug']}: stale dream {r['dream']} canceled"
+                          + (f", resumed as {r['resumed']}" if r["resumed"] else ""))
+        resumed = [r["resumed"] for r in recovered if r["resumed"]]
+        if not resumed:
+            return True
+        finished = self.dreams.run_chain(resumed, progress=self.progress, cancel_rest=True)
+        for d in finished:
+            self.progress(f"{store['slug']}: {d['id']} {d['status']} error={d['error']}")
+        return all(d["status"] == "completed" for d in finished)
+
     def run_store(self, slug: str) -> bool:
         store = self.stores.get(slug)
         box = self.root / store["slug"]
+        ok = self._recover(store)
         files = note_files(box)
         if not files:
             self.progress(f"{store['slug']}: inbox empty")
-            return True
-        ok = True
+            return ok
         removes, corrects, plain = [], [], []
         disabled = actions_disabled(self.root)
         for f in files:

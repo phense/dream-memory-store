@@ -359,17 +359,21 @@ class Dreams:
                                    " order by created_at").fetchall()
         return [self.get(r["id"]) for r in rows if not alive(r["pid"])]
 
-    def recover_stale(self, store: str | None = None, alive=pid_alive) -> list[dict]:
-        """Cancel every stale dream (see ``stale``). Those that write ``store`` (its output
-        store, or its input store when it had none yet) are also resumed: the result lists
-        ``{"dream", "store", "resumed"}`` with the new pending dream's id, or ``None``."""
+    def recover_stale(self, store: str | None = None, alive=pid_alive,
+                      only_store: bool = False) -> list[dict]:
+        """Cancel every stale dream (see ``stale``), or with ``only_store`` only those that
+        write ``store``. Those that write ``store`` (its output store, or its input store when
+        it had none yet) are also resumed: the result lists ``{"dream", "store", "resumed"}``
+        with the new pending dream's id, or ``None``."""
         target = self.stores.get(store)["id"] if store else None
         out = []
         for dream in self.stale(alive):
-            self.cancel(dream["id"])
             writes = next((o["memory_store_id"] for o in dream["outputs"] or []
                            if o.get("type") == "memory_store"), None) or next(
                 i["memory_store_id"] for i in dream["inputs"] if i["type"] == "memory_store")
+            if only_store and writes != target:
+                continue
+            self.cancel(dream["id"])
             resumed = None
             if target and writes == target:
                 try:

@@ -553,3 +553,49 @@ def test_a_correction_undone_as_a_fixed_file_is_not_applied(home, world, monkeyp
     assert "SECRET-AMOUNT" in stores.retrieve(store["id"], path="/money.md")["content"]
     result = json.loads(next((box / "done").rglob("fix.md.result.json")).read_text())
     assert result["status"] == "not_applied" and result["restored"] == ["/money.md"]
+
+
+# --- stale dreams of a killed inbox run -----------------------------------------------------
+
+DEAD_PID = 999_999_999
+
+
+class Killed(BaseException):
+    """A hard stop (SIGKILL, power loss): no status is written, the dream stays running."""
+
+
+def kill_run(home, monkeypatch, at: str, runner) -> str:
+    def die(*a, **kw):
+        raise Killed()
+
+    with monkeypatch.context() as m:
+        m.setattr(Dreams, at, die)
+        with pytest.raises(Killed):
+            Inbox(home, runner=runner, progress=lambda m: None).run_store("general")
+    dreams = Dreams(home)
+    (stale,) = [d for d in dreams.list() if d["status"] == "running"]
+    dreams._set(stale["id"], pid=DEAD_PID)
+    return stale["id"]
+
+
+def test_a_killed_plain_note_run_is_recovered_not_dreamed_twice(home, world, monkeypatch):
+    stores, store, box = world
+    note(box, "n1.md", "fact\n")
+    first = Runner()
+    stale = kill_run(home, monkeypatch, "_organize", first)
+    assert len(first.analyzer_systems()) == 1 and (box / "n1.md").exists()
+    other = stores.create("other", "")
+    theirs = Dreams(home).create(other["id"], [Dreams(home).get(stale)["inputs"][1]
+                                               ["session_ids"][0]],
+                                 options=DreamOptions(in_place=True))
+    Dreams(home)._set(theirs["id"], status="running", pid=DEAD_PID,
+                      outputs=[{"type": "memory_store", "memory_store_id": other["id"]}])
+    runner = Runner()
+    assert Inbox(home, runner=runner, progress=lambda m: None).run_store("general")
+    assert runner.analyzer_systems() == [] and len(runner.organizer_systems()) == 1
+    assert stores.retrieve(store["id"], path="/notes.md")["content"] == "noted\n"
+    assert Dreams(home).get(stale)["status"] == "canceled"
+    assert list((box / "done").rglob("n1.md"))
+    # the stale dream of another store is left for that store's own run
+    assert Dreams(home).get(theirs["id"])["status"] == "running"
+    assert [d["id"] for d in Dreams(home).stale()] == [theirs["id"]]
