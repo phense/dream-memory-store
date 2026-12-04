@@ -636,6 +636,23 @@ def test_a_killed_correction_run_is_not_resumed_by_the_next_inbox_run(home, worl
     assert result["status"] == "applied_unverified"
 
 
+def test_a_correction_that_failed_in_this_run_is_diffed_not_unverified(home, world,
+                                                                      monkeypatch):
+    stores, store, box = world
+    note(box, "fix.md", "---\naction: correct\ntargets: [money]\nreason: privacy\n---\nx\n")
+
+    def broken(*a, **kw):
+        raise RuntimeError("sweep failed")
+
+    monkeypatch.setattr(Dreams, "_sweep_stubs", broken)
+    assert not Inbox(home, runner=Runner(), progress=lambda m: None).run_store("general")
+    (dream,) = Dreams(home).list()
+    assert dream["status"] == "failed" and dream["report"]["groups"]
+    result = json.loads(next((box / "done").rglob("fix.md.result.json")).read_text())
+    assert result["status"] == "applied" and result["changed"] == ["/money.md"]
+    assert result["restore_point"] == f"pre-dream/{dream['id']}"
+
+
 # --- cost limit and protect paths for the whole inbox run -----------------------------------
 
 class CostlyRunner(EditingRunner):
@@ -664,6 +681,28 @@ def test_max_cost_is_one_budget_for_the_whole_inbox_run(home, world):
     assert dream["options"]["max_cost_usd"] == 0.5
     assert list((box / "done").rglob("a.md")) and (box / "b.md").exists()
     assert any("cost limit" in m for m in messages)
+
+
+class CheapRunner(EditingRunner):
+    """Every agent reports 40 cents; the organizer is recorded too."""
+
+    def __call__(self, **kw):
+        res = super().__call__(**kw)
+        res.cost_usd = 0.4
+        return res
+
+
+def test_max_cost_passes_what_is_left_to_each_later_dream(home, world):
+    _, _, box = world
+    two_corrections(box)
+    note(box, "n1.md", "EDIT notes.md\n")
+    runner = CheapRunner()
+    inbox = Inbox(home, runner=runner, progress=lambda m: None, max_cost=1.0)
+    assert not inbox.run_store("general")
+    plain = next(d for d in Dreams(home).list() if d["options"]["final_organize"])
+    assert plain["options"]["max_cost_usd"] == pytest.approx(0.2)
+    assert plain["status"] == "failed" and plain["error"]["type"] == "cost_limit"
+    assert len(runner.analyzer_systems()) == 3 and runner.organizer_systems() == []
 
 
 def test_inbox_run_cli_and_main_take_max_cost_and_protect(home, world, monkeypatch, capsys):
