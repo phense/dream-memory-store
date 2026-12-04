@@ -443,6 +443,11 @@ dms nightly --store team-wiki --source claude-code,codex --project my-app
   `--project my-app,my-lib` or `--project my-app --project my-lib`. `--exclude-project`
   leaves out sessions below such a path, for example `--exclude-project my-app/.cache`
   when a tool starts its own `claude -p` sessions there.
+- **Notes.** A source `text:<glob>` adds note files, for example
+  `--source 'claude-code,codex,text:~/notes/**/*.md' --exclude-text MEMORY.md`. Each file is
+  one session; a file is dreamed over again whenever its content changes. The first night
+  takes only the files changed in its window. Details:
+  [Notes in the nightly run](13-reference-cli.md#notes-in-the-nightly-run).
 - **Two runs into one store.** To add Antigravity sessions to a store that is fed by a
   project filter, give it a second run without `--project` and with its own `--state`, so
   the two runs keep separate windows:

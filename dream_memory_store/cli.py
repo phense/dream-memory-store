@@ -20,7 +20,7 @@ from . import routes as routing
 from .install import install, settings_path
 from .mount import (Mount, claude_permissions, commit, mount_note, payload_cwd, read_payload,
                     session_start, session_start_output)
-from .sessions import Sessions
+from .sessions import Sessions, file_digest, text_files
 from .store import StoreError, Stores
 
 
@@ -286,7 +286,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("nightly", help="import new sessions and dream over them in place")
     s.add_argument("--store", required=True)
-    s.add_argument("--source", default="claude-code,codex,agy")
+    s.add_argument("--source", default="claude-code,codex,agy",
+                   help="comma-separated session sources; text:<glob> adds note files"
+                        " (.md, .txt, .log), e.g. 'claude-code,text:~/notes/**/*.md'; a"
+                        " comma inside {...} belongs to the glob")
+    s.add_argument("--exclude-text", action="append", default=[], metavar="GLOB",
+                   help="skip note files whose path or name matches, e.g. MEMORY.md"
+                        " (repeatable)")
     s.add_argument("--project", action="append",
                    help="only sessions whose project path contains this; repeat or separate"
                         " with commas for several projects")
@@ -562,13 +568,21 @@ def cmd_nightly(args, home: Path, stores: Stores, sessions: Sessions, dreams: Dr
     taken = {sid for rid in resumed for i in dreams.get(rid)["inputs"]
              if i["type"] == "sessions" for sid in i["session_ids"]}
     new: list[str] = []
-    for source in [s.strip() for s in args.source.split(",") if s.strip()]:
+    sources = split_sources(args.source)
+    globs = [s[len("text:"):] for s in sources if s.startswith("text:")]
+    for source in [s for s in sources if not s.startswith("text:")]:
         for project in projects:
             result = sessions.import_source(source, since=since.timestamp(), project=project,
                                             exclude=excludes or None)
             new += [sid for sid in result["sessions"] if sid not in new and sid not in taken]
             label = f"{source} ({project})" if project else source
             print(f"{label}: {result['counts']}", file=sys.stderr)
+    text_state = None
+    if globs:
+        text_ids, text_state, text_report = nightly_text(sessions, globs, args.exclude_text,
+                                                         state.get("text_files"), since)
+        new += [sid for sid in text_ids if sid not in new and sid not in taken]
+        print(f"text: {text_report}", file=sys.stderr)
     finished: list[dict] = []
     chain_ids = list(resumed)
     if new:
@@ -585,8 +599,12 @@ def cmd_nightly(args, home: Path, stores: Stores, sessions: Sessions, dreams: Dr
     results = [{k: d[k] for k in ("id", "status", "usage", "error")} for d in finished]
     done = all(d["status"] == "completed" for d in finished)
     state["last_run"] = (started if done else since).isoformat()
+    if text_state is not None and done:
+        state["text_files"] = text_state
     state_file.write_text(json.dumps(state, indent=1))
     result = {"since": iso(since), "sessions": len(new), "dreams": results}
+    if globs:
+        result["text"] = text_report
     if recovered:
         result["recovered"] = recovered
     if args.eval_questions and done and finished:
@@ -608,6 +626,47 @@ def trust_codex(project_dir: str | None) -> dict:
         return codex_trust.trust_dms_hooks(Path(project_dir) if project_dir else None)
     except (codex_trust.CodexError, OSError) as exc:
         return {"error": str(exc)}
+
+
+def split_sources(value: str) -> list[str]:
+    """``--source`` split at commas outside ``{...}``, so ``text:~/n/*.{md,txt}`` stays whole."""
+    parts, depth, current = [], 0, ""
+    for ch in value:
+        depth += ch == "{"
+        depth -= ch == "}" and depth > 0
+        if ch == "," and depth == 0:
+            parts.append(current)
+            current = ""
+        else:
+            current += ch
+    parts.append(current)
+    return [p.strip() for p in parts if p.strip()]
+
+
+def nightly_text(sessions: Sessions, globs: list[str], excludes: list[str],
+                 known: dict | None, since: datetime) -> tuple[list[str], dict, dict]:
+    """The note files of ``text:<glob>`` sources that need dreaming tonight.
+
+    ``known`` (``text_files`` in the state file) maps each file to the SHA-256 of the content
+    the last completed night dreamed over; a file is taken when it is new or its content
+    differs. On the first night (no ``known``) only files changed since ``since`` are
+    taken and the rest count as known, as the window does for sessions. Returns the session
+    ids to dream, the map to save once the night completes, and a report."""
+    files = text_files(globs, excludes)
+    digests = {str(f): file_digest(f) for f in files}
+    if known is None:
+        cutoff = since.timestamp()
+        todo = [f for f in files if f.stat().st_mtime >= cutoff]
+    else:
+        todo = [f for f in files if known.get(str(f)) != digests[str(f)]]
+    imported = sessions.import_text(todo)
+    ids_ = [imported["sessions"][str(f)] for f in todo if str(f) in imported["sessions"]]
+    for error in imported["errors"]:  # not dreamed: try again next night
+        digests.pop(error["ref"], None)
+    report = {"files": len(files), "changed": len(todo), "counts": imported["counts"]}
+    if imported["errors"]:
+        report["errors"] = imported["errors"]
+    return ids_, digests, report
 
 
 def cmd_eval(args, paths, stores: Stores):
