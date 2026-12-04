@@ -687,3 +687,21 @@ def test_inbox_run_cli_and_main_take_max_cost_and_protect(home, world, monkeypat
     assert latest["options"]["max_cost_usd"] == 5 and latest["options"]["protect"] == [
         "/old-fact.md"]
     assert not (box / "b.md").exists()
+
+
+def test_store_rules_leave_fixed_files_alone(home, world):
+    """The rules' cleanup cannot reach a fixed file (it is denied and written back), so the
+    rules say so instead of contradicting the fixed-files note."""
+    (home.home / "instructions").mkdir()
+    (home.home / "instructions" / "general.md").write_text("NO-MONEY-VALUES")
+    preload(home, "general:read_only:/money.md")
+    f = home.home / "s.md"
+    f.write_text("a session")
+    sid = Sessions(home).import_source("text", [str(f)])["sessions"][0]
+    runner = Runner()
+    dreams = Dreams(home, runner=runner)
+    d = dreams.create("general", [sid], options=DreamOptions(in_place=True))
+    assert dreams.run(d["id"], progress=lambda m: None)["status"] == "completed"
+    for system in runner.analyzer_systems() + runner.organizer_systems():
+        assert "NO-MONEY-VALUES" in system
+        assert "Files named as fixed are excluded" in system

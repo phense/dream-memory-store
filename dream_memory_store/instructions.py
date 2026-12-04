@@ -81,6 +81,8 @@ def rules_block(rules: StoreText | None) -> str:
         "Standing rules of this memory store, set by its owner. They hold for every dream of"
         " this store: for what you write, what you keep and what you leave out, and they take"
         " precedence over any run preferences that follow. When an existing memory file breaks"
-        " them, remove the offending values and keep the rest of the line:\n"
+        " them, remove the offending values and keep the rest of the line. Files named as fixed"
+        " are excluded from this cleanup: leave them unchanged even when they break these"
+        " rules; they are cleaned by hand:\n"
         f"<store_rules>\n{rules.text}\n</store_rules>\n\n"
     )
