@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import os
 import re
@@ -608,7 +609,11 @@ def cmd_nightly(args, home: Path, stores: Stores, sessions: Sessions, dreams: Dr
             print(f"{label}: {result['counts']}", file=sys.stderr)
     text_state = None
     if globs:
-        text_ids, text_state, text_report = nightly_text(sessions, globs, args.exclude_text,
+        # never DMS_HOME itself: inbox notes (dreamed by `dms inbox run`), memory files and
+        # session copies are not note files
+        own = glob.escape(str(home.resolve())) + "/*"
+        text_ids, text_state, text_report = nightly_text(sessions, globs,
+                                                         [*args.exclude_text, own],
                                                          state.get("text_files"), since)
         new += [sid for sid in text_ids if sid not in new and sid not in taken]
         print(f"text: {text_report}", file=sys.stderr)

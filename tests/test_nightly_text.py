@@ -90,3 +90,22 @@ def test_import_text_returns_unchanged_sessions(home, tmp_path):
     again = sessions.import_text([f])
     assert first["counts"]["created"] == 1 and first["counts"]["skipped"] == 1
     assert again["sessions"] == first["sessions"] and again["counts"]["unchanged"] == 1
+
+
+def test_text_sources_never_reach_into_dms_home(home, tmp_path, capsys, monkeypatch):
+    """Inbox notes, memory files and session copies under DMS_HOME are never note files."""
+    monkeypatch.setattr(cli, "Dreams", lambda paths: Dreams(paths, runner=FakeRunner()))
+    store = Stores(home).create("ops")
+    Stores(home).create_memory(store["id"], "/page.md", "a memory")
+    box = home.home / "inbox" / "ops"
+    (box / "done" / "2026-12").mkdir(parents=True)
+    (box / "fix.md").write_text("---\naction: correct\ntargets: [page]\nreason: r\n---\nx\n")
+    (box / "done" / "2026-12" / "old.md").write_text("filed note")
+    (tmp_path / "outside.md").write_text("a note")
+    assert str(home.home).startswith(str(tmp_path))
+    code = main(["--home", str(home.home), "nightly", "--store", "ops", "--source",
+                 f"text:{tmp_path}/**/*.md"])
+    result = json.loads(capsys.readouterr().out)
+    assert code == 0 and result["text"]["files"] == 1 and result["sessions"] == 1
+    state = json.loads((home.home / "nightly-ops.json").read_text())
+    assert list(state["text_files"]) == [str((tmp_path / "outside.md").resolve())]
