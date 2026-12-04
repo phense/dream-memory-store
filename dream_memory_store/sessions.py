@@ -93,6 +93,30 @@ class Sessions:
             state = "created"
         return self.get(session_id), state
 
+    def import_text(self, files: list[Path], limits: Limits | None = None) -> dict:
+        """Import note files as ``text`` sessions and return the session id of every file,
+        unchanged ones included: ``{"counts", "sessions": {path: id}, "errors"}``. Unlike
+        ``import_source`` this lets a caller that keeps its own record of what was dreamed
+        (``dms nightly``) take a file again whose session exists already."""
+        adapter = adapters.get("text")
+        counts = {"created": 0, "updated": 0, "unchanged": 0, "skipped": 0, "failed": 0}
+        found: dict[str, str] = {}
+        errors: list[dict] = []
+        for file in files:
+            try:
+                transcripts = adapter.load(str(file))
+            except Exception as exc:  # one unreadable file must not stop the night
+                counts["failed"] += 1
+                errors.append({"ref": str(file), "error": f"{type(exc).__name__}: {exc}"})
+                continue
+            if not transcripts:
+                counts["skipped"] += 1  # empty file
+                continue
+            session, state = self.add(transcripts[0], limits)
+            counts[state] += 1
+            found[str(file)] = session["id"]
+        return {"counts": counts, "sessions": found, "errors": errors[:20]}
+
     def import_source(self, source: str, refs: list[str] | None = None,
                       since: float | None = None, project: str | None = None,
                       limits: Limits | None = None,
@@ -129,6 +153,32 @@ class Sessions:
                 if state != "unchanged":
                     imported.append(session["id"])
         return {"counts": counts, "sessions": imported, "errors": errors[:20]}
+
+
+def text_files(patterns: list[str], excludes: list[str] | None = None) -> list[Path]:
+    """Files the ``text`` adapter reads (``.md``, ``.txt``, ``.log``, ``.markdown``) that match
+    any of the glob ``patterns`` (``~`` expanded, ``**`` recursive) and none of ``excludes``
+    (matched against the whole path and the file name), sorted and without duplicates."""
+    import fnmatch
+    import glob
+
+    from .adapters.text import SUFFIXES
+    found: dict[str, Path] = {}
+    for pattern in patterns:
+        for name in glob.glob(os.path.expanduser(pattern), recursive=True):
+            path = Path(name)
+            if not path.is_file() or path.suffix not in SUFFIXES:
+                continue
+            full = str(path.resolve())
+            if any(fnmatch.fnmatch(full, e) or fnmatch.fnmatch(path.name, e)
+                   for e in excludes or []):
+                continue
+            found.setdefault(full, Path(full))
+    return [found[k] for k in sorted(found)]
+
+
+def file_digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def transcript_dict(t: Transcript) -> dict:

@@ -411,7 +411,8 @@ Imports new sessions and dreams over them in place.
 | Option | Default | Meaning |
 |---|---|---|
 | `--store STORE` | required | The store to update in place. |
-| `--source LIST` | `claude-code,codex,agy` | Comma-separated sources. Each must support discovery. |
+| `--source LIST` | `claude-code,codex,agy` | Comma-separated sources. Each must support discovery, except `text:<glob>`: note files (`.md`, `.txt`, `.log`, `.markdown`) matching the glob (`~` expanded, `**` recursive), each imported as one `text` session. A comma inside `{...}` belongs to the glob. Repeat `text:` for several globs. See [Notes in the nightly run](#notes-in-the-nightly-run). |
+| `--exclude-text GLOB` | none | Skip note files whose full path or file name matches, for example `MEMORY.md`. Repeatable. |
 | `--project TEXT` | none | Only sessions whose project path contains `TEXT`. Repeat the option or separate values with commas for several projects; a session that matches more than one is dreamed over once. |
 | `--exclude-project TEXT` | none | Skip sessions whose project path contains `TEXT`, for example a subfolder where a tool runs `claude -p` on its own. Repeatable and comma-separated like `--project`. |
 | `--since WHEN` | last successful run, else 24 hours ago | Start of the window. |
@@ -432,8 +433,20 @@ dreams after it are canceled. The start time of a run is saved in
 `<DMS_HOME>/nightly-<slug>.json` (or `nightly-<NAME>.json` with `--state`) only when every dream completed, so a failed night keeps its
 window for the next run. Prints `{"since", "sessions", "dreams": [{"id", "status", "usage",
 "error"}]}` with every dream of the chain (resumed dreams first), plus `recovered`
-(`[{"dream", "store", "resumed"}]`) when stale dreams were found and `eval` with
+(`[{"dream", "store", "resumed"}]`) when stale dreams were found, `text`
+(`{"files", "changed", "counts"}`) with `text:` sources, and `eval` with
 `--eval-questions`.
+
+### Notes in the nightly run
+
+`--project`, `--exclude-project` and the time window do not apply to `text:` files. Instead
+the state file keeps `text_files`, the SHA-256 of each matching file as the last completed
+night saw it, and a night takes every file that is new or whose content differs. On the
+first night (no `text_files` yet) only files modified since the window start are taken, and
+the others are recorded as known, so pointing the run at a folder of old notes does not
+dream over all of them at once. `text_files` is saved only when every dream of the night
+completed: after a failed night the same files are taken again, even though their sessions
+exist already. Files that cannot be read are left out of `text_files` and retried.
 
 ## Errors and exit codes
 
