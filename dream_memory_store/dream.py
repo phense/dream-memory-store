@@ -372,7 +372,10 @@ class Dreams:
                 i["memory_store_id"] for i in dream["inputs"] if i["type"] == "memory_store")
             resumed = None
             if target and writes == target:
-                resumed = self.resume(dream["id"])["id"]
+                try:
+                    resumed = self.resume(dream["id"])["id"]
+                except ValueError:  # nothing left to do, e.g. an inbox correction dream
+                    resumed = None
             out.append({"dream": dream["id"], "store": writes, "resumed": resumed})
         return out
 
@@ -444,7 +447,9 @@ class Dreams:
         It takes the sessions of ``dream_id`` that no dream has analyzed into its output store
         yet, with the same model, instructions and options, and writes in place into that
         output store. With nothing left it is an organize-only dream, so the store still gets
-        its final organizer pass. ``options.resumed_from`` names ``dream_id``."""
+        its final organizer pass; a dream that had no such pass (``final_organize`` off, as an
+        inbox correction dream) has nothing left to resume and raises ``ValueError``.
+        ``options.resumed_from`` names ``dream_id``."""
         dream = self.get(dream_id)
         if dream["status"] not in ("failed", "canceled"):
             hint = " (cancel a dream whose process is gone first)" if dream["status"] == \
@@ -466,6 +471,9 @@ class Dreams:
                           if i["type"] == "memory_store")
         done = self.analyzed_sessions(target) if outputs else set()
         remaining = [s for s in session_ids if s not in done]
+        if not remaining and not opts.final_organize:
+            raise ValueError(f"dream {dream_id} has nothing left to resume: its sessions are"
+                             " analyzed and it runs no organizer pass")
         return self.create(target, remaining, model=dream["model"],
                            instructions=dream["instructions"], options=opts,
                            organize_only=not remaining)

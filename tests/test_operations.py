@@ -138,3 +138,25 @@ def test_detach_runs_in_its_own_session(home, setup, capsys, monkeypatch):
                  "--sessions", ids[0], "--detach"]) == 0
     assert started[0][1]["start_new_session"] is True
     assert "own session" in cli.DETACH_HELP
+
+
+def test_stale_dream_without_organizer_pass_and_nothing_left_is_not_resumed(home, setup):
+    """An inbox correction dream (final_organize=False) killed after its only analyzer group
+    must not come back as a whole-store organizer pass."""
+    _, _, store, ids = setup
+    dreams = Dreams(home, runner=FakeRunner())
+    dream = dreams.create(store["id"], ids[:1],
+                          options=DreamOptions(in_place=True, final_organize=False))
+    dreams._set(dream["id"], status="running", pid=DEAD_PID,
+                outputs=[{"type": "memory_store", "memory_store_id": store["id"]}],
+                report={"groups": [{"group": 1, "inputs": 1, "pages_changed": 1}]})
+    recovered = dreams.recover_stale(store["id"], alive=lambda pid: False)
+    assert recovered == [{"dream": dream["id"], "store": store["id"], "resumed": None}]
+    assert dreams.get(dream["id"])["status"] == "canceled"
+    assert len(dreams.list()) == 1  # no organize-only dream was created
+    try:
+        dreams.resume(dream["id"])
+    except ValueError as exc:
+        assert "nothing left" in str(exc)
+    else:
+        raise AssertionError("resume created an organize-only dream")
