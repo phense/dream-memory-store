@@ -169,7 +169,9 @@ end. The dream record still says `running`. Files the agents had already written
 the store directory without being recorded as versions.
 
 **Check this first.** Run `dms doctor`. A line `fail  dream <id>: recorded as running, but
-process <pid> is gone` confirms it. By hand: take the `pid` from `dms dream get <id>` and run
+process <pid> is gone` confirms it. `dms nightly` fixes this itself for its store before each
+run (see `recovered` in its output); to keep a dream you start by hand from dying with its
+terminal, start it with `--detach`. By hand: take the `pid` from `dms dream get <id>` and run
 `ps -p <pid>`. If no process is listed, the dream is no longer running.
 
 **Fix.**

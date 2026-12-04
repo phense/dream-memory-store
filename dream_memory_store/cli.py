@@ -63,6 +63,11 @@ def read_content(args) -> str | None:
     return getattr(args, "content", None)
 
 
+DETACH_HELP = ("run in a background process in its own session (start_new_session), so it"
+               " outlives the shell that started it; output goes to records/<dream>.log")
+COST_HELP = ("stop between agents once the agents' reported cost reaches this many US dollars"
+             " (list price); the dream ends failed with error cost_limit, `dms dream resume`"
+             " continues it")
 PROTECT_HELP = ("memory path no dreaming agent may change, e.g. /_pinned.md (repeatable); the"
                 " paths mounts.json preloads from the store are fixed anyway")
 
@@ -147,7 +152,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--model", default=os.environ.get("DMS_MODEL", "sonnet"))
     s.add_argument("--instructions", default="")
     s.add_argument("--protect", action="append", default=[], help=PROTECT_HELP)
-    s.add_argument("--detach", action="store_true", help="run in the background")
+    s.add_argument("--max-cost", type=float, metavar="USD", help=COST_HELP)
+    s.add_argument("--detach", action="store_true", help=DETACH_HELP)
     s = dr.add_parser("create")
     s.add_argument("--store", required=True)
     s.add_argument("--sessions", help="comma-separated session ids")
@@ -167,19 +173,25 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--wait", action="store_true", help="run now and wait")
     s.add_argument("--no-limit-wait", action="store_true",
                    help="fail an agent on a usage limit instead of waiting for the reset")
-    g.add_argument("--detach", action="store_true", help="run in the background")
+    g.add_argument("--detach", action="store_true", help=DETACH_HELP)
     s.add_argument("--keep-inputs", action="store_true",
                    help="keep the copied transcripts in records/<dream>/inputs/ after the dream")
     s.add_argument("--protect", action="append", default=[], help=PROTECT_HELP)
+    s.add_argument("--max-cost", type=float, metavar="USD",
+                   help=COST_HELP + "; with more than 100 sessions one limit for the chain")
     s = dr.add_parser("resume", help="continue a failed or canceled dream with the sessions it"
                                      " did not analyze, in place into its output store")
     s.add_argument("dream")
+    s.add_argument("--max-cost", type=float, metavar="USD",
+                   help="cost limit for the new dream (default: the one the dream had)")
     g = s.add_mutually_exclusive_group()
     g.add_argument("--wait", action="store_true", help="run now and wait")
-    g.add_argument("--detach", action="store_true", help="run in the background")
+    g.add_argument("--detach", action="store_true", help=DETACH_HELP)
     s = dr.add_parser("run-chain", help="run pending dreams one after another, stopping at the"
                                         " first that does not complete")
     s.add_argument("dreams", nargs="+")
+    s.add_argument("--max-cost", type=float, metavar="USD",
+                   help="one cost limit (US dollars, list price) for all dreams this run starts")
     s = dr.add_parser("prune-records", help="delete store-before/ and inputs/ of dreams that"
                                             " ended more than N days ago")
     s.add_argument("--older-than-days", type=int, default=30)
@@ -281,6 +293,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--eval-questions", help="after a night whose dreams all completed, run"
                                             " `dms eval` with this questions file")
     s.add_argument("--protect", action="append", default=[], help=PROTECT_HELP)
+    s.add_argument("--max-cost", type=float, metavar="USD",
+                   help="one cost limit (US dollars, list price) for the whole night: resumed"
+                        " and new dreams together; a dream that reaches it ends failed, the"
+                        " window stays open and the next night continues")
+    s.add_argument("--no-recover", action="store_true",
+                   help="leave dreams whose process is gone alone (default: cancel them and"
+                        " resume those of this store before the new sessions)")
     return p
 
 
@@ -392,7 +411,8 @@ def dream_options(args) -> DreamOptions:
         agent_timeout_s=getattr(args, "timeout", 1800),
         wait_on_limit=not getattr(args, "no_limit_wait", False),
         keep_inputs=getattr(args, "keep_inputs", False),
-        protect=protect_paths(getattr(args, "protect", None)))
+        protect=protect_paths(getattr(args, "protect", None)),
+        max_cost_usd=getattr(args, "max_cost", None))
 
 
 def protect_paths(values: list[str] | None) -> list[str]:
@@ -422,8 +442,9 @@ def chain_result(dreams: list[dict]) -> dict:
     return result
 
 
-def run_chain_now(dreams: Dreams, dream_ids: list[str]) -> int:
-    done = dreams.run_chain(dream_ids, progress=lambda m: print(m, file=sys.stderr))
+def run_chain_now(dreams: Dreams, dream_ids: list[str], budget: float | None = None) -> int:
+    done = dreams.run_chain(dream_ids, progress=lambda m: print(m, file=sys.stderr),
+                            budget_usd=budget)
     out(chain_result(done))
     return 0 if all(d["status"] == "completed" for d in done) else 1
 
@@ -438,6 +459,8 @@ def cmd_dream(args, dreams: Dreams, home: Path):
     a = args.action
     if a == "resume":
         dream = dreams.resume(args.dream)
+        if args.max_cost is not None:
+            dream = dreams.set_max_cost(dream["id"], args.max_cost)
         if args.wait:
             return run_now(dreams, dream["id"])
         if args.detach:
@@ -454,11 +477,14 @@ def cmd_dream(args, dreams: Dreams, home: Path):
         if len(chain) > 1:  # more than 100 sessions
             chain_ids = [d["id"] for d in chain]
             if args.wait:
-                return run_chain_now(dreams, chain_ids)
+                return run_chain_now(dreams, chain_ids, args.max_cost)
             if args.detach:
-                log = detach(chain[0], home, "dream", "run-chain", *chain_ids)["log"]
+                extra = ["--max-cost", str(args.max_cost)] if args.max_cost is not None else []
+                log = detach(chain[0], home, "dream", "run-chain", *extra, *chain_ids)["log"]
                 return out({"dreams": chain, "log": log})
-            return out({"dreams": chain, "run": "dms dream run-chain " + " ".join(chain_ids)})
+            budget = f"--max-cost {args.max_cost} " if args.max_cost is not None else ""
+            return out({"dreams": chain,
+                        "run": f"dms dream run-chain {budget}" + " ".join(chain_ids)})
         dream = chain[0]
         if args.wait:
             return run_now(dreams, dream["id"])
@@ -467,7 +493,7 @@ def cmd_dream(args, dreams: Dreams, home: Path):
         return out(dream)
     if a == "organize":
         opts = DreamOptions(analyzer_model=args.model, organizer_model=args.model,
-                            protect=protect_paths(args.protect))
+                            protect=protect_paths(args.protect), max_cost_usd=args.max_cost)
         dream = dreams.create(args.store, [], model=args.model, instructions=args.instructions,
                               options=opts, organize_only=True)
         if args.detach:
@@ -476,7 +502,7 @@ def cmd_dream(args, dreams: Dreams, home: Path):
     if a == "run":
         return run_now(dreams, args.dream)
     if a == "run-chain":
-        return run_chain_now(dreams, args.dreams)
+        return run_chain_now(dreams, args.dreams, args.max_cost)
     if a == "prune-records":
         return out(dreams.prune_records(args.older_than_days, dry_run=args.dry_run))
     if a == "get":
@@ -517,29 +543,41 @@ def cmd_nightly(args, home: Path, stores: Stores, sessions: Sessions, dreams: Dr
                 if p.strip()] or [None]
     excludes = [p.strip() for value in (args.exclude_project or []) for p in value.split(",")
                 if p.strip()]
+    recovered = [] if args.no_recover else dreams.recover_stale(store["id"])
+    for r in recovered:
+        print(f"stale dream {r['dream']} canceled"
+              + (f", resumed as {r['resumed']}" if r["resumed"] else ""), file=sys.stderr)
+    resumed = [r["resumed"] for r in recovered if r["resumed"]]
+    taken = {sid for rid in resumed for i in dreams.get(rid)["inputs"]
+             if i["type"] == "sessions" for sid in i["session_ids"]}
     new: list[str] = []
     for source in [s.strip() for s in args.source.split(",") if s.strip()]:
         for project in projects:
             result = sessions.import_source(source, since=since.timestamp(), project=project,
                                             exclude=excludes or None)
-            new += [sid for sid in result["sessions"] if sid not in new]
+            new += [sid for sid in result["sessions"] if sid not in new and sid not in taken]
             label = f"{source} ({project})" if project else source
             print(f"{label}: {result['counts']}", file=sys.stderr)
     finished: list[dict] = []
+    chain_ids = list(resumed)
     if new:
         opts = DreamOptions(analyzer_model=args.model, organizer_model=args.model,
                             parallel=args.parallel, organize_every=args.organize_every,
                             in_place=True, protect=protect_paths(args.protect))
         chain = dreams.create_chain(store["id"], new, model=args.model,
                                     instructions=args.instructions, options=opts)
-        finished = dreams.run_chain([d["id"] for d in chain],
-                                    progress=lambda m: print(m, file=sys.stderr),
-                                    cancel_rest=True)  # the next night takes them again
+        chain_ids += [d["id"] for d in chain]
+    if chain_ids:
+        finished = dreams.run_chain(chain_ids, progress=lambda m: print(m, file=sys.stderr),
+                                    cancel_rest=True,  # the next night takes them again
+                                    budget_usd=args.max_cost)
     results = [{k: d[k] for k in ("id", "status", "usage", "error")} for d in finished]
     done = all(d["status"] == "completed" for d in finished)
     state["last_run"] = (started if done else since).isoformat()
     state_file.write_text(json.dumps(state, indent=1))
     result = {"since": iso(since), "sessions": len(new), "dreams": results}
+    if recovered:
+        result["recovered"] = recovered
     if args.eval_questions and done and finished:
         try:
             result["eval"] = evaluate_file(

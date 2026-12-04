@@ -17,16 +17,20 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from .audit import audit_store, summary
 from .config import Paths
+from .dream import pid_alive
 from .mount import LARGE_INDEX_BYTES
 from .runner import TOKEN_FILE, child_env, claude_binary
 from .store import MAX_MEMORIES, Stores
 
 MIN_FREE_BYTES = 1 << 30  # 1 GB
+TOKEN_WARN_DAYS = 335  # a token from `claude setup-token` lasts one year
+TOKEN_FAIL_DAYS = 365
 WARN_MEMORIES = 9_000
 
 
@@ -45,18 +49,6 @@ def run_claude(args: list[str], timeout: int = 30) -> tuple[int, str]:
     return proc.returncode, proc.stdout
 
 
-def pid_alive(pid: int | None) -> bool:
-    if not pid:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def _gb(n: int) -> str:
     return f"{n / (1 << 30):.1f} GB"
 
@@ -71,7 +63,7 @@ def _space(name: str, directory: Path, fix: str) -> Check:
     return Check(name, "ok", f"{directory}: {_gb(free)} free")
 
 
-def check_claude(claude, env, find=claude_binary) -> list[Check]:
+def check_claude(claude, env, find=claude_binary, now: float | None = None) -> list[Check]:
     checks: list[Check] = []
     try:
         binary = find()
@@ -111,7 +103,23 @@ def check_claude(claude, env, find=claude_binary) -> list[Check]:
                                 f"chmod 600 {token_file}"))
         else:
             checks.append(Check("token file", "ok", f"{token_file} (mode {mode:o})"))
+        checks.append(check_token_age(token_file, now))
     return checks
+
+
+def check_token_age(token_file: Path, now: float | None = None) -> Check:
+    """Age of the token file by its modification time: a token from `claude setup-token`
+    lasts one year, so warn from about 11 months on and fail after a year."""
+    days = int(((now or time.time()) - token_file.stat().st_mtime) // 86400)
+    fix = (f"run `claude setup-token` and save the new token in {token_file}"
+           " (the file's date is the token's age)")
+    if days >= TOKEN_FAIL_DAYS:
+        return Check("token age", "fail", f"{token_file} is {days} days old: the token has"
+                                         " probably expired", fix)
+    if days >= TOKEN_WARN_DAYS:
+        return Check("token age", "warn", f"{token_file} is {days} days old; tokens last"
+                                         f" {TOKEN_FAIL_DAYS} days", fix)
+    return Check("token age", "ok", f"{days} days old (renew after {TOKEN_WARN_DAYS})")
 
 
 def check_api_key(env) -> Check:
@@ -219,7 +227,7 @@ def check_dreams(stores: Stores, alive=pid_alive) -> list[Check]:
             checks.append(Check(f"dream {r['id']}", "fail",
                                 f"recorded as running, but process {r['pid']} is gone",
                                 f"dms dream cancel {r['id']} && dms dream resume {r['id']}"
-                                " --wait"))
+                                " --wait (dms nightly does this itself for its store)"))
     if not checks:
         checks.append(Check("dreams", "ok", "no dream recorded as running"))
     return checks
@@ -246,11 +254,11 @@ def check_routes(paths: Paths, stores: Stores) -> list[Check]:
 
 
 def run_checks(paths: Paths, stores: Stores, *, claude=None, find_claude=None,
-               env=None, alive=pid_alive) -> list[Check]:
+               env=None, alive=pid_alive, now: float | None = None) -> list[Check]:
     """All checks in order. ``claude(args) -> (exit code, stdout)`` and ``find_claude``
     replace the CLI in tests; ``alive(pid)`` replaces the process check."""
     env = os.environ if env is None else env
-    checks = check_claude(claude or run_claude, env, find_claude or claude_binary)
+    checks = check_claude(claude or run_claude, env, find_claude or claude_binary, now)
     checks.append(check_api_key(env))
     checks.append(check_git())
     checks += check_home(paths)

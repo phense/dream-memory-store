@@ -146,6 +146,11 @@ The cost grows with:
 
 `--parallel` changes how long a dream takes, not how many agents run.
 
+To cap the cost, give `--max-cost <USD>` to `dms dream create`, `dms dream organize` or
+`dms nightly`. The limit is checked before each agent starts, so the agents already running
+finish and the total can end a little above it. The dream then ends `failed` with
+`error.type` `cost_limit`, and `dms dream resume <id>` continues it later.
+
 One measured point: a migration of exported knowledge entries cost about $0.30 at list price
 per input package of about 48 KB with Sonnet
 ([Migrating from agentic-rag](09-migrating-from-agentic-rag.md)).

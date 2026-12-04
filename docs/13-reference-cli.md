@@ -154,15 +154,17 @@ Dreams.
 | | `--timeout SECONDS` | `1800` | Time limit per analyzer. The organizer gets twice as long. |
 | | `--no-limit-wait` | off | On a Claude usage limit, fail the agent at once instead of waiting for the reset and retrying. |
 | | `--wait` | off | Run the dream now and print the finished dream. For a chain: run its dreams one after another, stop at the first that does not complete. |
-| | `--detach` | off | Start the dream in a background process; the printed dream gains a `log` path, `records/<dream>.log`. For a chain: one background process runs `dms dream run-chain` over all its dreams and logs to `records/<first dream>.log`. |
+| | `--detach` | off | Start the dream in a background process in its own session (`start_new_session`), so it keeps running when the shell or terminal that started it ends; the printed dream gains a `log` path, `records/<dream>.log`. For a chain: one background process runs `dms dream run-chain` over all its dreams and logs to `records/<first dream>.log`. |
 | | `--keep-inputs` | off | Keep the read-only copies of the transcripts in `records/<dream>/inputs/` after the dream ends. Without it they are deleted at the end, whatever the status. |
 | | `--protect PATH` | none | A memory path no agent may change, for example `/_pinned.md`; repeatable. The paths that `mounts.json` preloads from the input store (`store:access:/path`) are fixed without it. See [Fixed files](#fixed-files). |
-| `dms dream organize` | `--store STORE` (required), `--model`, `--instructions`, `--protect`, `--detach` | `--model`: `$DMS_MODEL`, else `sonnet` | Creates and runs an organize-only dream: no sessions, in place, only the final organizer pass. Exit code 1 unless it completes. |
+| | `--max-cost USD` | none | Cost limit in US dollars at list price (`usage.cost_usd_list_price`). Checked before each analyzer and before the organizer: once reached, no new agent starts, agents already running finish, and the dream ends `failed` with `error.type` `cost_limit`; `dms dream resume` continues it. A chain shares one limit. |
+| `dms dream organize` | `--store STORE` (required), `--model`, `--instructions`, `--protect`, `--max-cost`, `--detach` | `--model`: `$DMS_MODEL`, else `sonnet` | Creates and runs an organize-only dream: no sessions, in place, only the final organizer pass. Exit code 1 unless it completes. |
 | `dms dream run <dream>` | | | Runs a `pending` dream in the foreground and prints the finished dream. |
-| `dms dream run-chain <dream> [<dream> ...]` | | | Runs the given dreams one after another in the foreground: `pending` ones run, `completed` ones are skipped, and the first that ends otherwise (or is already `failed` or `canceled`) stops the chain; the dreams after it stay `pending`. Prints `{"dreams": [...]}` with every given dream, plus `next` after a stop (see below). Exit code 0 only if all completed, otherwise 1. |
+| `dms dream run-chain <dream> [<dream> ...]` | `--max-cost USD` | none | One cost limit for all dreams the call runs: each gets what is left of it (or its own limit, if lower). Runs the given dreams one after another in the foreground: `pending` ones run, `completed` ones are skipped, and the first that ends otherwise (or is already `failed` or `canceled`) stops the chain; the dreams after it stay `pending`. Prints `{"dreams": [...]}` with every given dream, plus `next` after a stop (see below). Exit code 0 only if all completed, otherwise 1. |
 | `dms dream resume <dream>` | | | For a `failed` or `canceled` dream: creates a new dream over its sessions that no dream has analyzed into its output store yet, with the same model, instructions and options, in place into that output store, and `options.resumed_from` set to `<dream>`. With no session left it creates an organize-only dream. Prints the new dream. Any other status is refused (`ValueError`, exit 2). |
+| | `--max-cost USD` | the dream's own | Cost limit of the new dream. Without it the new dream keeps the limit of the one it continues. |
 | | `--wait` | off | Run the new dream now; exit code as `dms dream run`. |
-| | `--detach` | off | Run it in a background process; the printed dream gains a `log` path. |
+| | `--detach` | off | Run it in a background process in its own session; the printed dream gains a `log` path. |
 | `dms dream get <dream>` | | | Prints the dream. |
 | `dms dream list` | `--all` | off | Dreams newest first. Without `--all`, archived dreams are left out. |
 | | `--limit N` | `20` | Maximum number of dreams; values above 100 count as 100. |
@@ -212,6 +214,7 @@ otherwise with 1; the output's `status` and `error` say why.
 |---|---|
 | `inputs_not_processed` | At least one analyzer failed or timed out; `report.failures` names the inputs. |
 | `organizer_failed` | The final organizer pass did not finish. |
+| `cost_limit` | `--max-cost` was reached; `message` names the amounts. Resume to continue. |
 | `internal_error` | Any other exception during the run; `message` names it. |
 
 ## mount-note
@@ -342,6 +345,7 @@ whose hook event is not an array, fails with `ValueError` (exit 2).
 | `claude` | The CLI was found; shows its path and `claude --version`. | | Not found (`DMS_CLAUDE_BIN`, then `PATH`), or `--version` failed. |
 | `login` | `claude auth status` reports `loggedIn`, or `CLAUDE_CODE_OAUTH_TOKEN` is set, or the token file exists. | | None of these. |
 | `token file` | Only when the token file (`DMS_CLAUDE_TOKEN_FILE`, else `~/.config/dream-memory-store/claude-oauth-token`) exists: mode `600`. | Readable or writable for group or others. | |
+| `token age` | Only when the token file exists: younger than 335 days by its modification time. | 335 days or older: a token from `claude setup-token` lasts a year. | 365 days or older: the token has probably expired. |
 | `api key` | `ANTHROPIC_API_KEY` not set, or set and used because `DMS_USE_API_KEY=1`. | Set but ignored by dreams. | |
 | `git` | git found; shows `git --version`. | git missing. | |
 | `home` | `DMS_HOME` is writable. | | Not writable. |
@@ -351,7 +355,7 @@ whose hook event is not an array, fails with `ValueError` (exit 2).
 | `store <slug>: index` | `_index.md` up to 20 KB, or none yet. | Larger than 20 KB. | |
 | `store <slug>: audit` | No possible secret, no dead link, no missing preloaded file; shows the contact counts. | Any of these; shows the count and the first finding, fix: `dms store audit <slug>`. | |
 | `routes` | Only when `DMS_HOME/mounts.json` exists: it parses and every store it names exists; shows the number of routes and of default stores. | | The file does not parse, has the wrong shape, or names an unknown store; until it is fixed, hooks that read it mount nothing and say why. |
-| `dream <id>` | A dream recorded as `running` whose process is alive. | | A `running` dream without a live process; fix: `dms dream cancel <id> && dms dream resume <id> --wait`. |
+| `dream <id>` | A dream recorded as `running` whose process is alive. | | A `running` dream without a live process; fix: `dms dream cancel <id> && dms dream resume <id> --wait`. `dms nightly` does this itself for its store. |
 
 Archived stores are checked too. The calls to `claude` run with the agents' environment, so
 the login check sees what a dream sees.
@@ -403,6 +407,8 @@ Imports new sessions and dreams over them in place.
 | `--organize-every N` | `0` | As in `dms dream create`. |
 | `--parallel N` | `$DMS_PARALLEL`, else `4` | As in `dms dream create`. |
 | `--protect PATH` | none | As in `dms dream create`. |
+| `--max-cost USD` | none | One cost limit for the whole night, resumed and new dreams together. A dream that reaches it ends `failed` (`cost_limit`), the rest of the chain is canceled, and the window stays open for the next night. |
+| `--no-recover` | off | Leave stale dreams alone. By default the run first cancels every dream recorded as `running` whose process is gone and resumes those that write this store; their sessions are not dreamed over twice. |
 | `--eval-questions FILE` | none | After a night with new sessions whose dreams all completed, run `dms eval` with this file, the night's `--model` and otherwise the defaults. Domains that name no store use the nightly store. The result is added to the output as `eval`; an error there is reported as `{"error"}` and does not change the exit code. |
 
 Group size (20) and agent timeout (1800 seconds) keep their defaults. New and changed
@@ -411,7 +417,9 @@ sessions are dreamed over in place as a chain of dreams of at most 100 sessions 
 dreams after it are canceled. The start time of a run is saved in
 `<DMS_HOME>/nightly-<slug>.json` (or `nightly-<NAME>.json` with `--state`) only when every dream completed, so a failed night keeps its
 window for the next run. Prints `{"since", "sessions", "dreams": [{"id", "status", "usage",
-"error"}]}` with every dream of the chain, plus `eval` with `--eval-questions`.
+"error"}]}` with every dream of the chain (resumed dreams first), plus `recovered`
+(`[{"dream", "store", "resumed"}]`) when stale dreams were found and `eval` with
+`--eval-questions`.
 
 ## Errors and exit codes
 
