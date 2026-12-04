@@ -186,11 +186,13 @@ def run(home, **kw):
 
 def test_doctor_all_ok(home):
     stores = Stores(home)
-    stores.create_memory(stores.create("team-wiki")["id"], "/_index.md", "[[a]] - a\n")
+    wiki = stores.create("team-wiki")["id"]
+    stores.create_memory(wiki, "/_index.md", "[[a]] - a\n")
+    stores.create_memory(wiki, "/a.md", "a fact")
     checks = run(home)
     assert {c.status for c in checks.values()} == {"ok"}
     assert checks["claude"].detail == "/usr/bin/claude (9.9.9 (Claude Code))"
-    assert checks["store team-wiki: memories"].detail == "1 of 10,000"
+    assert checks["store team-wiki: memories"].detail == "2 of 10,000"
 
 
 def test_doctor_fails_without_cli_or_login(home, tmp_path):

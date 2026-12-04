@@ -11,7 +11,8 @@ Each agent is ``claude -p`` with:
   persistence, so a dream neither loads this machine's instructions nor records itself as a
   new session to be dreamed over later.
 - file tools only (Read, Write, Edit, Glob, Grep): no shell, no web. Writes outside the
-  memory directory are denied by permission rules and, for inputs, by file modes.
+  memory directory are denied by permission rules and, for inputs, by file modes; fixed
+  files inside it (``deny_paths``) by deny rules.
 """
 
 from __future__ import annotations
@@ -77,7 +78,7 @@ def _abs_rule(tool: str, directory: Path) -> str:
 def run_agent(*, system_prompt: str, message: str, cwd: Path, model: str,
               write_dirs: list[Path], read_dirs: list[Path], tools=FILE_TOOLS,
               timeout_s: int = 1800, log_path: Path | None = None,
-              register_pid=None) -> AgentResult:
+              register_pid=None, deny_paths: list[Path] = ()) -> AgentResult:
     # Every tool use must match a path-scoped allow rule; anything else is refused without a
     # prompt (dontAsk). A bare "Write" allow rule would permit writes anywhere.
     allow = []
@@ -100,6 +101,9 @@ def run_agent(*, system_prompt: str, message: str, cwd: Path, model: str,
         "--permission-mode", "dontAsk",
         "--system-prompt", system_prompt,
     ]
+    if deny_paths:  # deny rules win over the allow rules; Edit covers Write and Edit
+        cmd += ["--disallowedTools",
+                *[f"Edit(/{Path(p).resolve().as_posix()})" for p in deny_paths]]
     for directory in [*write_dirs, *read_dirs]:
         cmd += ["--add-dir", str(directory)]
     cmd += ["--", message]

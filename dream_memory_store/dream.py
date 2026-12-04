@@ -23,6 +23,12 @@ Differences, all local:
   ``prune_records`` removes old snapshots and inputs.
 - More than 100 sessions become a chain of dreams (``create_chain``/``run_chain``): the first
   batch is an ordinary dream, every later one dreams in place into the store it writes.
+- Fixed files: the files the mounts preload into every session (``store:access:/_pinned.md``
+  in ``mounts.json``) and any ``options.protect`` path are closed to the agents by deny rules.
+  If one changes anyway, the dream writes it back before the change is recorded and lists it
+  under ``report.protected.restored``.
+- Audit: after the agents, ``report.audit`` lists possible secrets, dead ``[[links]]``,
+  contact counts and missing fixed files, each marked ``new`` when the dream added it.
 """
 
 from __future__ import annotations
@@ -40,13 +46,13 @@ from datetime import UTC, datetime, timedelta
 from importlib import resources
 from pathlib import Path
 
-from . import ids
+from . import audit, ids
 from .config import Paths
 from .db import connect, row
 from .gitrepo import git_available
 from .runner import AgentResult, extract_json_object, run_agent
 from .sessions import Sessions
-from .store import Stores
+from .store import StoreError, Stores
 
 MAX_SESSIONS = 100
 STUB = re.compile(r"^\s*MOVED TO \[\[([^\]]+)\]\]\s*$")
@@ -115,6 +121,7 @@ class DreamOptions:
     keep_inputs: bool = False  # keep records/<dream>/inputs/ after the dream ends
     resumed_from: str | None = None  # the failed or canceled dream this one continues
     chain_into: str | None = None  # dream in place into the output store of this dream
+    protect: list[str] = field(default_factory=list)  # memory paths no agent may change
 
 
 LIMIT_HIT = re.compile(r"hit your .{0,40}limit", re.I)
@@ -175,6 +182,37 @@ class Canceled(Exception):
     pass
 
 
+def preloaded_paths(paths: Paths, stores: Stores, store_id: str) -> list[str]:
+    """Memory paths the routes in ``mounts.json`` preload from ``store_id`` into sessions
+    (the third part of ``store:access:/path``). Unreadable routes give none."""
+    from . import routes as routing
+    try:
+        specs = routing.load(paths.home).all_specs()
+    except (ValueError, OSError):
+        return []
+    found: list[str] = []
+    for spec in specs:
+        parts = spec.split(":", 2)
+        if len(parts) < 3 or not parts[2].strip("/"):
+            continue
+        try:
+            if stores.get(parts[0])["id"] != store_id:
+                continue
+        except (StoreError, KeyError):
+            continue
+        path = "/" + parts[2].strip().lstrip("/")
+        if path not in found:
+            found.append(path)
+    return found
+
+
+def fixed_files_note(paths: list[str]) -> str:
+    if not paths:
+        return ""
+    return ("\nThese files are fixed: do not edit, rename, merge or stub them, and give them no"
+            " MOVED TO line; a change to them is undone. " + ", ".join(paths))
+
+
 class Dreams:
     def __init__(self, paths: Paths, runner=run_agent):
         self.paths = paths
@@ -185,6 +223,7 @@ class Dreams:
         self._lock = threading.RLock()  # one SQLite connection, shared by agent threads
         self._pids: set[int] = set()
         self._progress = print
+        self._guard: tuple[str, Path, dict[str, bytes], dict] | None = None
 
     # --- resource -------------------------------------------------------------------------
 
@@ -445,6 +484,8 @@ class Dreams:
             was_protected = self.stores.is_protected(output["id"])
             self.stores.protect(output["id"], writable=True)
             mem_dir = Path(output["mount_path"]).resolve()
+            fixed = self._fix_files(dream_id, source, mem_dir, opts, report)
+            audit_before = audit.audit_store(mem_dir, sorted(fixed))
             inputs_dir = records / "inputs"
             inputs_dir.mkdir(exist_ok=True)
             input_paths = []
@@ -458,6 +499,7 @@ class Dreams:
                                    run_preferences=analyzer_preferences(dream["instructions"]))
             analyzer_system = analyzer_system.replace("/mnt/session/uploads/",
                                                       f"{inputs_dir.resolve()}/")
+            deny = [mem_dir / p.lstrip("/") for p in sorted(fixed)]
             organizer_system = fill(prompt("organizer_system"), mem_dir=str(mem_dir),
                                     run_preferences=organizer_preferences(dream["instructions"]))
             pending_pages: set[str] = set()
@@ -467,7 +509,7 @@ class Dreams:
                 self._check_canceled(dream_id)
                 progress(f"[{dream_id}] group {g}/{len(groups)}: {len(group)} analyzers")
                 results = self._analyze_group(dream_id, group, analyzer_system, mem_dir,
-                                              inputs_dir, opts, records, usage)
+                                              inputs_dir, opts, records, usage, deny)
                 notes = []
                 for path, res in results:
                     record_denials(report, f"analyzer-{path.stem}", res)
@@ -478,6 +520,7 @@ class Dreams:
                     else:
                         report["failures"].append({"input": path.name, "reason": res.error})
                         notes.append(f"{path.name}: FAILED {res.error}")
+                self._restore_fixed(f"analyzers:group{g}")
                 changes = self.stores.sync(output["id"], actor=f"{dream_id}:analyzers:group{g}",
                                            message="\n".join(notes))
                 touched = self._changed_paths(changes)
@@ -489,15 +532,18 @@ class Dreams:
                 if opts.organize_every and len(pending_pages) >= opts.organize_every and not (
                         last and opts.final_organize):
                     self._organize(dream_id, organizer_system, mem_dir, opts, records, usage,
-                                   report, scope=sorted(pending_pages), label=f"scoped{g}")
+                                   report, scope=sorted(pending_pages), label=f"scoped{g}",
+                                   deny=deny)
                     pending_pages.clear()
             self._check_canceled(dream_id)
             if opts.final_organize:
                 progress(f"[{dream_id}] organizer")
                 self._organize(dream_id, organizer_system, mem_dir, opts, records, usage, report,
-                               scope=None, label="final")
-            report["stubs_removed"] = self._sweep_stubs(output, dream_id)
+                               scope=None, label="final", deny=deny)
+            self._restore_fixed("stub-sweep")
+            report["stubs_removed"] = self._sweep_stubs(output, dream_id, fixed)
             report["index_entries_counted"] = self._count_index(mem_dir)
+            report["audit"] = audit.diff(audit_before, audit.audit_store(mem_dir, sorted(fixed)))
             status, error = "completed", None
             if report["inputs_processed"] < report["inputs_expected"]:
                 status = "failed"
@@ -515,6 +561,8 @@ class Dreams:
             self._kill_agents()
             if output is not None:
                 try:
+                    self._restore_fixed("final")
+                    self._guard = None
                     self.stores.sync(output["id"], actor=f"{dream_id}:final")
                 finally:
                     if was_protected:  # leave the store as accessible as it was before
@@ -538,6 +586,47 @@ class Dreams:
         if not outputs:
             raise ValueError(f"dream {dream_id} has no output store to continue")
         return outputs[0]
+
+    def _fix_files(self, dream_id: str, source: dict, mem_dir: Path, opts: DreamOptions,
+                   report: dict) -> dict[str, bytes]:
+        """Remember the fixed files of this dream (``options.protect`` and the paths the routes
+        preload from the input store) as they are now; ``_restore_fixed`` writes them back."""
+        wanted = list(opts.protect)
+        for path in preloaded_paths(self.paths, self.stores, source["id"]):
+            if path not in wanted:
+                wanted.append(path)
+        fixed: dict[str, bytes] = {}
+        for path in wanted:
+            path = "/" + path.strip().lstrip("/")
+            file = mem_dir / path.lstrip("/")
+            if file.is_file():
+                fixed[path] = file.read_bytes()
+        report["protected"] = {"paths": sorted(fixed), "restored": []}
+        self._guard = (dream_id, mem_dir, fixed, report)
+        return fixed
+
+    def _restore_fixed(self, stage: str) -> list[str]:
+        """Write back every fixed file an agent changed, renamed or deleted, before the
+        change is recorded as a version."""
+        if not self._guard:
+            return []
+        dream_id, mem_dir, fixed, report = self._guard
+        restored = []
+        for path, content in fixed.items():
+            file = mem_dir / path.lstrip("/")
+            try:
+                now = file.read_bytes()
+            except OSError:
+                now = None
+            if now == content:
+                continue
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(content)
+            restored.append(path)
+            report["protected"]["restored"].append(
+                {"path": path, "stage": stage, "was": "deleted" if now is None else "changed"})
+            self._progress(f"[{dream_id}] restored fixed file {path} ({stage})")
+        return restored
 
     def _restore_point(self, store: dict, dream_id: str, records: Path) -> dict:
         """Mark the state an in-place dream starts from: record pending direct edits, then tag
@@ -579,7 +668,8 @@ class Dreams:
         return {"dry_run": dry_run, "older_than_days": older_than_days, "removed": removed,
                 "bytes": total}
 
-    def _analyze_group(self, dream_id, group, system, mem_dir, inputs_dir, opts, records, usage):
+    def _analyze_group(self, dream_id, group, system, mem_dir, inputs_dir, opts, records, usage,
+                       deny=()):
         def one(path: Path):
             self._check_canceled(dream_id)
             message = (
@@ -590,9 +680,9 @@ class Dreams:
                 f"Every memory file you read or write lies inside {mem_dir}/; start every path"
                 " with that prefix.\n"
                 "When you are done, reply with only the JSON object {\"summary\": \"...\"}."
-            )
+            ) + fixed_files_note(["/" + Path(d).relative_to(mem_dir).as_posix() for d in deny])
             res = self._agent(dream_id, opts, system_prompt=system, message=message, cwd=mem_dir,
-                              model=opts.analyzer_model, write_dirs=[mem_dir],
+                              model=opts.analyzer_model, write_dirs=[mem_dir], deny_paths=list(deny),
                               read_dirs=[inputs_dir.resolve()], timeout_s=opts.agent_timeout_s,
                               log_path=records / "logs" / f"analyzer-{path.stem}.json",
                               register_pid=self._register_pid)
@@ -605,7 +695,8 @@ class Dreams:
         with ThreadPoolExecutor(max_workers=max(1, opts.parallel)) as pool:
             return list(pool.map(one, group))
 
-    def _organize(self, dream_id, system, mem_dir, opts, records, usage, report, scope, label):
+    def _organize(self, dream_id, system, mem_dir, opts, records, usage, report, scope, label,
+                  deny=()):
         if scope is None:
             message = (f"The memory directory is {mem_dir}. All analyzers have finished. "
                        "Organize the whole directory as your instructions describe. Every path"
@@ -621,8 +712,10 @@ class Dreams:
                 f" read or write starts with {mem_dir}/.\n<changed>\n"
                 f"{listing}\n</changed>"
             )
+        message += fixed_files_note(["/" + Path(d).relative_to(mem_dir).as_posix() for d in deny])
         res = self._agent(dream_id, opts, system_prompt=system, message=message, cwd=mem_dir,
                           model=opts.organizer_model, write_dirs=[mem_dir], read_dirs=[],
+                          deny_paths=list(deny),
                           timeout_s=opts.agent_timeout_s * 2,
                           log_path=records / "logs" / f"organizer-{label}.json",
                           register_pid=self._register_pid)
@@ -632,6 +725,7 @@ class Dreams:
         notes = [str(c).strip()[:300] for c in (result.get("changes") or [])][:60]
         if not res.ok:
             notes.insert(0, f"FAILED {res.error}")
+        self._restore_fixed(f"organizer:{label}")
         changes = self.stores.sync(dream_id_store(self, dream_id),
                                    actor=f"{dream_id}:organizer:{label}",
                                    message="\n".join(notes))
@@ -650,10 +744,12 @@ class Dreams:
         out |= {r["to"] for r in changes.get("renamed", [])}
         return out
 
-    def _sweep_stubs(self, store: dict, dream_id: str) -> list[str]:
+    def _sweep_stubs(self, store: dict, dream_id: str, fixed=()) -> list[str]:
         mount = Path(store["mount_path"])
         removed = []
         for file in sorted(mount.rglob("*.md")):
+            if "/" + file.relative_to(mount).as_posix() in fixed:
+                continue
             try:
                 text = file.read_text(encoding="utf-8")
             except OSError:

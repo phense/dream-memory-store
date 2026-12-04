@@ -399,6 +399,8 @@ organizer_model=model)`. Otherwise the analyzers and organizer run on the models
 | `stubs_removed` | Paths of deleted `MOVED TO` stubs. |
 | `index_entries_counted` | Entries counted in `_index.md`; null if the file is missing. |
 | `denials` | `[{"agent", "tool", "input"}]`: each refused tool call, `agent` as `analyzer-<NNN>-<session>` or `organizer-<label>`, `input` cut to 300 characters; at most 100 (`dream.MAX_REPORTED_DENIALS`). Missing in reports from before this field. |
+| `protected` | `{"paths", "restored"}`: the fixed files of the dream and each one written back, as `{"path", "stage", "was"}` with `was` `changed` or `deleted`. |
+| `audit` | `dms store audit` of the output store after the agents, with `new` on each secret and dead link the dream added, `new_secrets`, `new_dead_links` and `contacts_before`. |
 | `restore_point` | In-place dreams only. `{"type": "git_tag", "tag": "pre-dream/<id>", "commit", "change"}`, where `change` is the `memchg_…` id at the tag, or `{"type": "snapshot", "path"}` when the store was copied to `store-before/`. |
 
 ### Mounts (`dream_memory_store.mount`)

@@ -13,7 +13,8 @@ from pathlib import Path
 
 from . import adapters, doctor
 from .config import paths as get_paths
-from .dream import DreamOptions, Dreams
+from .audit import audit_store
+from .dream import DreamOptions, Dreams, preloaded_paths
 from .evaluate import EvalOptions, Evaluator, evaluate_file, parse_store_map
 from . import routes as routing
 from .install import install, settings_path
@@ -62,6 +63,10 @@ def read_content(args) -> str | None:
     return getattr(args, "content", None)
 
 
+PROTECT_HELP = ("memory path no dreaming agent may change, e.g. /_pinned.md (repeatable); the"
+                " paths mounts.json preloads from the store are fixed anyway")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="dms", description=__doc__)
     p.add_argument("--home", help="data directory (default $DMS_HOME or"
@@ -92,6 +97,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="overwrite the remote history (after redaction or git-rebuild)")
     s = st.add_parser("pull", help="fast-forward the store to its remote and record the"
                                    " changes as versions")
+    s.add_argument("store")
+    s = st.add_parser("audit", help="list possible secrets, dead [[links]], contact counts and"
+                                    " missing fixed files of a store")
     s.add_argument("store")
     s = st.add_parser("git-rebuild", help="recreate the git history from the recorded versions"
                                           " (backfill for stores from before git history)")
@@ -138,6 +146,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--store", required=True)
     s.add_argument("--model", default=os.environ.get("DMS_MODEL", "sonnet"))
     s.add_argument("--instructions", default="")
+    s.add_argument("--protect", action="append", default=[], help=PROTECT_HELP)
     s.add_argument("--detach", action="store_true", help="run in the background")
     s = dr.add_parser("create")
     s.add_argument("--store", required=True)
@@ -161,6 +170,7 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--detach", action="store_true", help="run in the background")
     s.add_argument("--keep-inputs", action="store_true",
                    help="keep the copied transcripts in records/<dream>/inputs/ after the dream")
+    s.add_argument("--protect", action="append", default=[], help=PROTECT_HELP)
     s = dr.add_parser("resume", help="continue a failed or canceled dream with the sessions it"
                                      " did not analyze, in place into its output store")
     s.add_argument("dream")
@@ -270,6 +280,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--parallel", type=int, default=int(os.environ.get("DMS_PARALLEL", "4")))
     s.add_argument("--eval-questions", help="after a night whose dreams all completed, run"
                                             " `dms eval` with this questions file")
+    s.add_argument("--protect", action="append", default=[], help=PROTECT_HELP)
     return p
 
 
@@ -303,6 +314,11 @@ def cmd_store(args, stores: Stores):
         return out(stores.git_log(args.store, args.limit))
     if a == "git-rebuild":
         return out(stores.rebuild_git(args.store))
+    if a == "audit":
+        store = stores.get(args.store)
+        fixed = preloaded_paths(stores.paths, stores, store["id"])
+        return out({"store": store["id"], "slug": store["slug"],
+                    **audit_store(store["mount_path"], fixed)})
     if a == "remote":
         if args.unset and args.url:
             raise ValueError("give a URL or --unset, not both")
@@ -375,7 +391,13 @@ def dream_options(args) -> DreamOptions:
         output_name=getattr(args, "output_name", None),
         agent_timeout_s=getattr(args, "timeout", 1800),
         wait_on_limit=not getattr(args, "no_limit_wait", False),
-        keep_inputs=getattr(args, "keep_inputs", False))
+        keep_inputs=getattr(args, "keep_inputs", False),
+        protect=protect_paths(getattr(args, "protect", None)))
+
+
+def protect_paths(values: list[str] | None) -> list[str]:
+    """``--protect`` values as memory paths with a leading slash."""
+    return ["/" + v.strip().lstrip("/") for v in values or [] if v.strip().strip("/")]
 
 
 def detach(dream: dict, home: Path, *command: str) -> dict:
@@ -444,7 +466,8 @@ def cmd_dream(args, dreams: Dreams, home: Path):
             dream = detach(dream, home, "dream", "run", dream["id"])
         return out(dream)
     if a == "organize":
-        opts = DreamOptions(analyzer_model=args.model, organizer_model=args.model)
+        opts = DreamOptions(analyzer_model=args.model, organizer_model=args.model,
+                            protect=protect_paths(args.protect))
         dream = dreams.create(args.store, [], model=args.model, instructions=args.instructions,
                               options=opts, organize_only=True)
         if args.detach:
@@ -506,7 +529,7 @@ def cmd_nightly(args, home: Path, stores: Stores, sessions: Sessions, dreams: Dr
     if new:
         opts = DreamOptions(analyzer_model=args.model, organizer_model=args.model,
                             parallel=args.parallel, organize_every=args.organize_every,
-                            in_place=True)
+                            in_place=True, protect=protect_paths(args.protect))
         chain = dreams.create_chain(store["id"], new, model=args.model,
                                     instructions=args.instructions, options=opts)
         finished = dreams.run_chain([d["id"] for d in chain],
