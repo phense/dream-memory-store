@@ -636,6 +636,38 @@ def test_a_killed_correction_run_is_not_resumed_by_the_next_inbox_run(home, worl
     assert result["status"] == "applied_unverified"
 
 
+class EditThenDie(Runner):
+    """A correction analyzer edits its target, then the run is killed (no group recorded)."""
+
+    def __call__(self, **kw):
+        res = super().__call__(**kw)
+        if "Your assigned transcript" in kw["message"]:
+            raise Killed()
+        return res
+
+
+@pytest.mark.parametrize("killed_earlier", [True, False])  # False: within the same second
+def test_a_correction_applied_by_a_killed_run_is_not_reported_not_applied(home, world,
+                                                                          killed_earlier):
+    stores, store, box = world
+    note(box, "fix.md", "---\naction: correct\ntargets: [money]\nreason: privacy\n---\nx\n")
+    with pytest.raises(Killed):
+        Inbox(home, runner=EditThenDie(), progress=lambda m: None).run_store("general")
+    dreams = Dreams(home)
+    (stale,) = [d for d in dreams.list() if d["status"] == "running"]
+    dreams._set(stale["id"], pid=DEAD_PID)
+    if killed_earlier:
+        dreams._set(stale["id"], created_at="2026-01-01T00:00:00Z")
+    messages = []
+    assert Inbox(home, runner=Runner(), progress=messages.append).run_store("general")
+    assert "SECRET-AMOUNT" not in stores.retrieve(store["id"], path="/money.md")["content"]
+    result = json.loads(next((box / "done").rglob("fix.md.result.json")).read_text())
+    assert result["status"] == "applied_unverified"
+    assert result["restore_point"] == f"pre-dream/{stale['id']}"
+    assert result["earlier_dreams"] == [stale["id"]]
+    assert not any("NOT APPLIED" in m for m in messages)
+
+
 def test_a_correction_that_failed_in_this_run_is_diffed_not_unverified(home, world,
                                                                       monkeypatch):
     stores, store, box = world

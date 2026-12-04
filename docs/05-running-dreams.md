@@ -617,7 +617,7 @@ The `status` in a correction's result says how far it can be trusted:
 |---|---|
 | `applied` | The note's dream completed and changed at least one of its targets. |
 | `not_applied` | The dream changed none of the targets, or wrote a target back as a fixed file (`restored`). The note is filed and the run exits with status 1; send a new note or edit the file by hand. |
-| `applied_unverified` | The note's dream is from an earlier run that was stopped and did not complete. Later dreams may have changed the store since, so no `changed` list is given; check with `dms git <store> -- diff <restore_point>`. |
+| `applied_unverified` | The note's dream is from an earlier run that was stopped and did not complete. Later dreams may have changed the store since, so no `changed` list is given; check with `dms git <store> -- diff <restore_point>`. Also when the dream changed none of the targets but continued a stopped dream of the note, which may have made the change already: `earlier_dreams` names those dreams and `restore_point` is the first one's. |
 
 Removals and corrections can be switched off without touching the notes: set
 `DMS_INBOX_ACTIONS_DISABLED=1`, or create the file `<DMS_HOME>/inbox/.actions-disabled`.

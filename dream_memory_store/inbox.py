@@ -18,7 +18,10 @@ A note is one Markdown file. Optional frontmatter decides what happens to it:
   a target back as a fixed file, is recorded ``not_applied`` and the run fails. When the
   note's dream is from an earlier run and did not complete (a killed run whose stale dream was
   canceled), later dreams may have written the store since: the note is recorded
-  ``applied_unverified`` with the dream's restore point, without a diff.
+  ``applied_unverified`` with the dream's restore point, without a diff. A dream that changed
+  none of its targets after an earlier dream of the note began writing and did not complete
+  (a resumed dream) is ``applied_unverified`` too, with the first such dream's restore point
+  and the dreams in ``earlier_dreams``: they may have made the change.
 
 Handled notes move to ``done/<YYYY-MM>/``; an action note gets ``<note>.result.json`` next to it
 and a line in ``DMS_HOME/records/inbox-actions.jsonl``. A note name may be used again: a note
@@ -476,25 +479,38 @@ class Inbox:
             self._release(key, sid)  # filed: the name is free for the next note
         return ok
 
-    def _dream_of(self, store: dict, sid: str, finished: list[dict]) -> dict | None:
-        """The dream of this run, or else the latest earlier dream, that took session ``sid``
-        into ``store``."""
-        def took(d: dict) -> bool:
-            return (any(o.get("memory_store_id") == store["id"] for o in d["outputs"] or [])
-                    and any(i["type"] == "sessions" and sid in i["session_ids"]
-                            for i in d["inputs"]))
-        for d in finished:
-            if took(d):
-                return d
+    @staticmethod
+    def _took(store: dict, sid: str, d: dict) -> bool:
+        """Whether dream ``d`` took session ``sid`` into ``store``."""
+        return (any(o.get("memory_store_id") == store["id"] for o in d["outputs"] or [])
+                and any(i["type"] == "sessions" and sid in i["session_ids"]
+                        for i in d["inputs"]))
+
+    def _dreams_of(self, store: dict, sid: str) -> list[dict]:
+        """Every ended dream that took session ``sid`` into ``store``, newest first (dreams
+        created in the same second in the order they were created)."""
         with self.dreams._lock:
             rows = self.dreams.db.execute(
                 "select id from dreams where status in ('completed','failed','canceled')"
-                " order by created_at desc").fetchall()
-        for (dream_id,) in rows:
-            d = self.dreams.get(dream_id)
-            if took(d):
+                " order by created_at desc, rowid desc").fetchall()
+        return [d for d in (self.dreams.get(r[0]) for r in rows) if self._took(store, sid, d)]
+
+    def _dream_of(self, store: dict, sid: str, finished: list[dict]) -> dict | None:
+        """The dream of this run, or else the latest earlier dream, that took session ``sid``
+        into ``store``."""
+        for d in finished:
+            if self._took(store, sid, d):
                 return d
-        return None
+        return next(iter(self._dreams_of(store, sid)), None)
+
+    def _partial_before(self, store: dict, sid: str, dream: dict) -> list[dict]:
+        """Dreams before ``dream`` that took session ``sid`` into ``store`` in place, began
+        writing it and did not complete (a killed run, a resumed dream's origin), oldest
+        first: they may have made the note's change already."""
+        dreams = self._dreams_of(store, sid)
+        later = next((n for n, d in enumerate(dreams) if d["id"] == dream["id"]), len(dreams))
+        return [d for d in reversed(dreams[later + 1:]) if d["status"] != "completed"
+                and ((d.get("report") or {}).get("restore_point"))]
 
     def _correction_record(self, store: dict, note: Note, sid: str, finished: list[dict],
                            allowed: set[str]) -> dict:
@@ -529,7 +545,19 @@ class Inbox:
             out = [p for p in changed
                    if p not in allowed and posixpath.basename(p) != "_index.md"]
             record.update(changed=changed, out_of_scope=out, restore_point=start["tag"])
-            if not allowed & set(changed) and record["status"] == "applied":
+            partial = (self._partial_before(store, sid, dream)
+                       if not allowed & set(changed) and record["status"] == "applied" else [])
+            if partial:
+                # e.g. a killed run's analyzer made the change before this dream resumed it
+                first = (partial[0]["report"]["restore_point"] or {}).get("tag")
+                record.update(status="applied_unverified", restore_point=first or start["tag"],
+                              earlier_dreams=[d["id"] for d in partial])
+                self.progress(f"{store['slug']}: {note.path.name}: applied_unverified: dream"
+                              f" {dream['id']} changed none of its targets, but the earlier"
+                              f" dream(s) {', '.join(record['earlier_dreams'])} of this note did"
+                              " not complete and may have made the change (check with dms git"
+                              f" {store['slug']} -- diff {record['restore_point']})")
+            elif not allowed & set(changed) and record["status"] == "applied":
                 record["status"] = "not_applied"
                 self.progress(f"{store['slug']}: {note.path.name}: NOT APPLIED: the correction"
                               " dream changed none of its targets")
