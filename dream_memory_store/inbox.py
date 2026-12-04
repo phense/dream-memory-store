@@ -724,7 +724,7 @@ def main(argv: list[str], paths: Paths | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--max-cost", type=float, metavar="USD")
     parser.add_argument("--protect", action="append", default=[], metavar="PATH")
-    args = parser.parse_args(argv)
+    args = parser.parse_intermixed_args(argv)  # store names may come after a flag
     p = paths or get_paths()
     root = p.home / "inbox"
     # a named store without an inbox folder has nothing to do

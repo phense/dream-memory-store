@@ -250,6 +250,16 @@ def test_main_runs_every_inbox_folder_and_returns_status(home, world, monkeypatc
     assert inbox_mod.main([], paths=home) == 0  # the rejected note moved out of the way
 
 
+def test_main_takes_store_names_on_both_sides_of_a_flag(home, world, monkeypatch, capsys):
+    stores, _, box = world
+    stores.create("other", "")
+    (box.parent / "other").mkdir()
+    note(box, "n1.md", "fact\n")
+    monkeypatch.setattr(inbox_mod, "run_agent", Runner())
+    assert inbox_mod.main(["general", "--dry-run", "other"], paths=home) == 0
+    assert sorted(json.loads(capsys.readouterr().out)) == ["general", "other"]
+
+
 # --- standing store rules -------------------------------------------------------------------
 
 def test_store_rules_reach_analyzers_and_organizer_of_every_dream(home, world):
