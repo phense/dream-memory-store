@@ -634,3 +634,56 @@ def test_a_killed_correction_run_is_not_resumed_by_the_next_inbox_run(home, worl
     assert len(Dreams(home).list()) == 1
     result = json.loads(next((box / "done").rglob("fix.md.result.json")).read_text())
     assert result["status"] == "applied_unverified"
+
+
+# --- cost limit and protect paths for the whole inbox run -----------------------------------
+
+class CostlyRunner(EditingRunner):
+    """Every agent reports one US dollar."""
+
+    def __call__(self, **kw):
+        res = super().__call__(**kw)
+        res.cost_usd = 1.0
+        return res
+
+
+def two_corrections(box):
+    note(box, "a.md", "---\naction: correct\ntargets: [money]\nreason: r\n---\nEDIT money.md\n")
+    note(box, "b.md", "---\naction: correct\ntargets: [keep]\nreason: r\n---\nEDIT keep.md\n")
+
+
+def test_max_cost_is_one_budget_for_the_whole_inbox_run(home, world):
+    _, _, box = world
+    two_corrections(box)
+    runner = CostlyRunner()
+    messages = []
+    inbox = Inbox(home, runner=runner, progress=messages.append, max_cost=0.5)
+    assert not inbox.run_store("general")
+    assert len(runner.analyzer_systems()) == 1  # the budget was spent after the first note
+    (dream,) = Dreams(home).list()
+    assert dream["options"]["max_cost_usd"] == 0.5
+    assert list((box / "done").rglob("a.md")) and (box / "b.md").exists()
+    assert any("cost limit" in m for m in messages)
+
+
+def test_inbox_run_cli_and_main_take_max_cost_and_protect(home, world, monkeypatch, capsys):
+    stores, store, box = world
+    monkeypatch.setattr(inbox_mod, "run_agent", CostlyRunner())
+    two_corrections(box)
+    note(box, "rm.md", "---\naction: remove\ntargets: [old-fact]\nreason: r\n---\n")
+    base = ["--home", str(home.home), "inbox"]
+    assert cli_main(base + ["plan", "general", "--protect", "old-fact.md"]) == 0
+    plan = json.loads(capsys.readouterr().out)["general"]
+    assert {n["note"]: n["status"] for n in plan["notes"]}["rm.md"] == "rejected"
+    assert cli_main(base + ["run", "general", "--max-cost", "0.5", "--protect",
+                            "old-fact.md"]) == 1
+    assert "/old-fact.md" in paths_of(stores, store) and (box / "rejected" / "rm.md").exists()
+    (dream,) = Dreams(home).list()
+    assert dream["options"]["max_cost_usd"] == 0.5
+    assert dream["options"]["protect"] == ["/old-fact.md"]
+    assert (box / "b.md").exists()
+    assert inbox_mod.main(["--max-cost", "5", "--protect", "/old-fact.md"], paths=home) == 0
+    (latest,) = [d for d in Dreams(home).list() if d["id"] != dream["id"]]
+    assert latest["options"]["max_cost_usd"] == 5 and latest["options"]["protect"] == [
+        "/old-fact.md"]
+    assert not (box / "b.md").exists()

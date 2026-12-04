@@ -209,7 +209,8 @@ def link_pattern(path: str) -> str:
 
 class Inbox:
     def __init__(self, paths: Paths, runner=None, progress=print, model: str = "sonnet",
-                 parallel: int = 3, protect: list[str] | None = None):
+                 parallel: int = 3, protect: list[str] | None = None,
+                 max_cost: float | None = None):
         self.paths = paths
         self.root = paths.home / "inbox"
         self.dreams = Dreams(paths, runner=runner if runner is not None else run_agent)
@@ -218,7 +219,10 @@ class Inbox:
         self.progress = progress
         self.model = model
         self.parallel = parallel
-        self.protect = list(protect or [])  # memory paths no dream or note may change
+        # memory paths no dream or note may change, as `--protect` gives them
+        self.protect = ["/" + p.strip().lstrip("/") for p in protect or [] if p.strip().strip("/")]
+        self.max_cost = max_cost  # one cost limit (USD, list price) for everything this runs
+        self.spent = 0.0
 
     # --- reading --------------------------------------------------------------------------
 
@@ -373,10 +377,19 @@ class Inbox:
         resumed = [r["resumed"] for r in recovered if r["resumed"]]
         if not resumed:
             return True
-        finished = self.dreams.run_chain(resumed, progress=self.progress, cancel_rest=True)
+        finished = self._run_chain(resumed)
         for d in finished:
             self.progress(f"{store['slug']}: {d['id']} {d['status']} error={d['error']}")
         return all(d["status"] == "completed" for d in finished)
+
+    def _run_chain(self, dream_ids: list[str]) -> list[dict]:
+        """``run_chain`` with what is left of ``max_cost``; adds what the dreams spent."""
+        budget = None if self.max_cost is None else max(0.0, self.max_cost - self.spent)
+        finished = self.dreams.run_chain(dream_ids, progress=self.progress, cancel_rest=True,
+                                         budget_usd=budget)
+        self.spent += sum(float((d.get("usage") or {}).get("cost_usd_list_price") or 0.0)
+                          for d in finished)
+        return finished
 
     def run_store(self, slug: str) -> bool:
         store = self.stores.get(slug)
@@ -428,15 +441,19 @@ class Inbox:
         todo = [sid for sid in by_sid if sid not in done]
         self.progress(f"{store['slug']}: {len(notes)} {kind}, {len(todo)} to dream")
         ok, finished = True, []
+        if todo and self.max_cost is not None and self.spent >= self.max_cost:
+            self.progress(f"{store['slug']}: cost limit of ${self.max_cost:.2f} reached;"
+                          f" {len(todo)} {kind} left for the next run")
+            ok, todo = False, []
         if todo:
             opts = DreamOptions(analyzer_model=self.model, organizer_model=self.model,
                                 in_place=True, group_size=20,
                                 parallel=1 if correction else self.parallel,
-                                final_organize=not correction, protect=list(self.protect))
+                                final_organize=not correction, protect=list(self.protect),
+                                max_cost_usd=self.max_cost)
             chain = self.dreams.create_chain(store["id"], todo, model=self.model,
                                              instructions=instructions, options=opts)
-            finished = self.dreams.run_chain([d["id"] for d in chain], progress=self.progress,
-                                             cancel_rest=True)
+            finished = self._run_chain([d["id"] for d in chain])
             for d in finished:
                 self.progress(f"{store['slug']}: {d['id']} {d['status']} error={d['error']}")
             ok = all(d["status"] == "completed" for d in finished)
@@ -637,15 +654,22 @@ class Inbox:
 
 
 def main(argv: list[str], paths: Paths | None = None) -> int:
-    """``[--dry-run] [store ...]``: run (or plan) every store that has an inbox folder, or the
-    named ones. Exit status 1 when a dream did not complete or a note was rejected."""
-    dry_run = "--dry-run" in argv
-    names = [a for a in argv if a != "--dry-run"]
+    """``[--dry-run] [--max-cost USD] [--protect PATH ...] [store ...]``: run (or plan) every
+    store that has an inbox folder, or the named ones. Exit status 1 when a dream did not
+    complete or a note was rejected."""
+    import argparse
+    parser = argparse.ArgumentParser(prog="python -m dream_memory_store.inbox")
+    parser.add_argument("stores", nargs="*")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--max-cost", type=float, metavar="USD")
+    parser.add_argument("--protect", action="append", default=[], metavar="PATH")
+    args = parser.parse_args(argv)
+    dry_run, names = args.dry_run, args.stores
     p = paths or get_paths()
     root = p.home / "inbox"
     if not names and root.is_dir():
         names = sorted(d.name for d in root.iterdir() if d.is_dir() and d.name[0] not in "_.")
-    inbox = Inbox(p)
+    inbox = Inbox(p, protect=args.protect, max_cost=args.max_cost)
     ok, plans = True, {}
     for name in names:
         if not (root / name).is_dir():

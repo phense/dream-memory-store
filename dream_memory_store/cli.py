@@ -73,6 +73,9 @@ COST_HELP = ("stop between agents once the agents' reported cost reaches this ma
 PROTECT_HELP = ("memory path no dreaming agent may change, e.g. /_pinned.md (repeatable); the"
                 " paths mounts.json preloads from the store are fixed anyway")
 
+INBOX_PROTECT_HELP = PROTECT_HELP + ("; removal and correction notes that name one are"
+                                     " rejected")
+
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="dms", description=__doc__)
@@ -292,10 +295,16 @@ def build_parser() -> argparse.ArgumentParser:
     s = ib.add_parser("plan", help="show what `inbox run` would do; imports, dreams and moves"
                                    " nothing")
     s.add_argument("stores", nargs="*", help="default: every store with an inbox folder")
+    s.add_argument("--protect", action="append", default=[], help=INBOX_PROTECT_HELP)
     s = ib.add_parser("run", help="apply removals, dream corrections and notes, in place")
     s.add_argument("stores", nargs="*", help="default: every store with an inbox folder")
     s.add_argument("--model", default=os.environ.get("DMS_MODEL", "sonnet"))
     s.add_argument("--parallel", type=int, default=int(os.environ.get("DMS_PARALLEL", "3")))
+    s.add_argument("--protect", action="append", default=[], help=INBOX_PROTECT_HELP)
+    s.add_argument("--max-cost", type=float, metavar="USD",
+                   help="one cost limit (US dollars, list price) for the whole inbox run: every"
+                        " store and note together; notes left when it is reached stay in the"
+                        " inbox for the next run")
 
     s = sub.add_parser("nightly", help="import new sessions and dream over them in place")
     s.add_argument("--store", required=True)
@@ -564,11 +573,13 @@ def cmd_inbox(args, paths) -> int:
                                    if d.is_dir() and d.name[0] not in "_.")
                             if root.is_dir() else [])
     if args.action == "plan":
-        box = Inbox(paths, progress=lambda m: print(m, file=sys.stderr))
+        box = Inbox(paths, progress=lambda m: print(m, file=sys.stderr),
+                    protect=protect_paths(args.protect))
         out({name: box.plan_store(name) for name in names})
         return 0
     box = Inbox(paths, progress=lambda m: print(m, file=sys.stderr), model=args.model,
-                parallel=args.parallel)
+                parallel=args.parallel, protect=protect_paths(args.protect),
+                max_cost=args.max_cost)
     ok = True
     for name in names:
         ok = box.run_store(name) and ok
