@@ -128,7 +128,9 @@ ahead of the run's own instructions (see
 work on what the agents write next; to clean values that are already in the store, drop an
 `action: correct` or `action: remove` note into its inbox
 ([Feed a store through its inbox](05-running-dreams.md#feed-a-store-through-its-inbox)).
-Both keep the old text in the store's versions and git history, so the change can be undone;
+Neither reaches a [fixed file](13-reference-cli.md#fixed-files), such as one that
+`mounts.json` preloads: the rules leave it unchanged and the inbox rejects notes that name it,
+so clean such a file by hand. Both keep the old text in the store's versions and git history, so the change can be undone;
 to erase the text from the history as well, redact the versions
 ([History, rollback and redaction](07-history-and-recovery.md)).
 
@@ -159,8 +161,9 @@ The cost grows with:
 
 `--parallel` changes how long a dream takes, not how many agents run.
 
-To cap the cost, give `--max-cost <USD>` to `dms dream create`, `dms dream organize` or
-`dms nightly`. The limit is checked before each agent starts, so the agents already running
+To cap the cost, give `--max-cost <USD>` to `dms dream create`, `dms dream organize`,
+`dms nightly` or `dms inbox run` (one limit for the whole inbox run; notes left when it is
+reached stay in the inbox). The limit is checked before each agent starts, so the agents already running
 finish and the total can end a little above it. The dream then ends `failed` with
 `error.type` `cost_limit`, and `dms dream resume <id>` continues it later.
 

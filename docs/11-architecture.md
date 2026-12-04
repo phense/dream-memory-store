@@ -69,7 +69,7 @@ graph LR
 | `runner.py` | Runs one agent as an isolated `claude -p` process and returns its result, usage and cost. |
 | `dream.py` | The dream resource (create, get, list, cancel, archive) and the pipeline that runs analyzers and organizer passes. |
 | `instructions.py` | Standing rules per store (`DMS_HOME/instructions/<slug>.md`), passed to every dream of the store as `<store_rules>`, and each store's inbox instruction (`<slug>.inbox.md`). |
-| `inbox.py` | `dms inbox`: plain notes from `DMS_HOME/inbox/<slug>/` dreamed in place, `action: remove` notes applied without a model behind a `pre-inbox/` tag, `action: correct` notes dreamed one per dream and each checked against its own targets. |
+| `inbox.py` | `dms inbox`: plain notes from `DMS_HOME/inbox/<slug>/` dreamed in place, `action: remove` notes applied without a model behind a `pre-inbox/` tag, `action: correct` notes dreamed one per dream and each checked against its own targets; notes that name a fixed file are rejected, and a store's stale dreams are recovered before its notes are read. |
 | `mount.py` | The mount note, the hook payloads and outputs of Claude Code, Codex and Antigravity, and the Claude Code permission snippet. |
 | `routes.py` | `DMS_HOME/mounts.json`: which stores a session gets, chosen by its working directory. |
 | `install.py` | `dms install --claude`, `--codex` and `--agy`: merges the hooks (and for Claude Code the permission rules) into the client's settings or hooks file and removes them again. |
